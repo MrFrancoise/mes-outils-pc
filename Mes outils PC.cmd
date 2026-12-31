@@ -245,6 +245,7 @@ namespace MesOutilsPC
 
     public static class Corbeille
     {
+        public static Action<IntPtr> Vider = Natif.ViderCorbeille; public static Func<long> Poids = Natif.PoidsCorbeille;
         public static Func<IntPtr, List<string>, bool> Jeter = Natif.VersLaCorbeille;   // remplacé pendant les essais
         public static Func<string, bool> Existe = delegate(string chemin)
         {
@@ -356,6 +357,9 @@ namespace MesOutilsPC
             finally { Marshal.FreeHGlobal(liste); }
         }
 
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHEmptyRecycleBin(IntPtr h, string racine, uint options);
+        // Windows vide la Corbeille lui-même. L'accord a déjà été demandé.
+        public static void ViderCorbeille(IntPtr h) { int r = SHEmptyRecycleBin(h, null, 1 | 4); if (r != 0 && PoidsCorbeille() > 0) throw new IOException("Windows n'a pas pu vider la Corbeille."); }
         public static long PoidsCorbeille()
         {
             ETATCORBEILLE e = new ETATCORBEILLE(); e.cbSize = Marshal.SizeOf(typeof(ETATCORBEILLE));
@@ -406,6 +410,27 @@ namespace MesOutilsPC
             return t.dwReserved0 == 0xA0000003 || t.dwReserved0 == 0xA000000C;
         }
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, int m, IntPtr a, string t);
+        public static void Invite(IntPtr h, string t) { try { SendMessage(h, 0x1501, new IntPtr(1), t); } catch (Exception) { } }
+
+        // Un long travail est fini : un son, et la barre des tâches clignote si l'on regarde ailleurs.
+        [StructLayout(LayoutKind.Sequential)] struct Clignote { public int Taille; public IntPtr Fenetre; public int Options, Fois, Delai; }
+        [DllImport("user32.dll")] static extern bool FlashWindowEx(ref Clignote c);
+        public static void Signaler(Form f)
+        {
+            if (f == null || Ui.SansQuestion) return; try { System.Media.SystemSounds.Asterisk.Play(); if (SousWindows && Form.ActiveForm == null) { Clignote c = new Clignote { Fenetre = f.Handle, Options = 15, Fois = 0 }; c.Taille = Marshal.SizeOf(c); FlashWindowEx(ref c); } } catch (Exception) { }
+        }
+        // Ordre naturel : « photo 2 » avant « photo 10 ».
+        public static int Compare(string a, string b)
+        {
+            int i = 0, j = 0; a = a ?? ""; b = b ?? ""; CompareInfo c = Format.Fr.CompareInfo;
+            while (i < a.Length && j < b.Length)
+            {
+                bool na = char.IsDigit(a[i]), nb = char.IsDigit(b[j]); int x = i, y = j; while (i < a.Length && char.IsDigit(a[i]) == na) i++; while (j < b.Length && char.IsDigit(b[j]) == nb) j++; string p = a.Substring(x, i - x), q = b.Substring(y, j - y); int r;
+                if (na && nb) { p = p.TrimStart('0'); q = q.TrimStart('0'); r = p.Length != q.Length ? p.Length.CompareTo(q.Length) : string.CompareOrdinal(p, q); } else r = c.Compare(p, q, CompareOptions.IgnoreCase); if (r != 0) return r;
+            }
+            return (a.Length - i).CompareTo(b.Length - j);
+        }
         // Sans cela, la barre des tâches range la fenêtre avec celles de PowerShell.
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SetCurrentProcessExplicitAppUserModelID(string id);
         public static void NettetePourEcran() { try { SetProcessDPIAware(); } catch (Exception) { } try { if (SousWindows) SetCurrentProcessExplicitAppUserModelID("MesOutilsPC"); } catch (Exception) { } }
@@ -444,7 +469,7 @@ namespace MesOutilsPC
     public static class Reglages
     {
         static readonly Dictionary<string, string> vive = new Dictionary<string, string>();
-        static bool Durable(string cle) { return cle.StartsWith("sauvegarde.") || cle == "recherche.noms" || cle == "recherche.garder" || cle == "editeur.garder"; }
+        static bool Durable(string cle) { return cle.StartsWith("sauvegarde.") || cle == "recherche.noms" || cle == "recherche.garder" || cle == "editeur.garder" || cle.StartsWith("visuel."); }
         public static string Dossier
         {
             get
@@ -492,13 +517,9 @@ namespace MesOutilsPC
 
     public static class Ui
     {
-        public static readonly Color Fond = Color.FromArgb(250, 246, 239);
-        public static readonly Color Encre = Color.FromArgb(38, 50, 56);
-        public static readonly Color Lagon = Color.FromArgb(0, 111, 122);
-        public static readonly Color LagonClair = Color.FromArgb(222, 239, 240);
-        public static readonly Color Corail = Color.FromArgb(192, 67, 46);
-        public static readonly Color Gris = Color.FromArgb(95, 105, 110);
-        public static readonly Color Eteint = Color.FromArgb(214, 206, 200);
+        // Les couleurs dépendent du mode choisi, jour ou nuit.
+        public static Color Fond, Carte, Champ, Encre, Gris, Bord, Filet, Eteint, Blanc, Lagon, LagonClair, Soleil, SoleilClair, Corail, CorailClair, Attention, Surligne, Menu, MenuEncre, MenuGris, MenuVif;
+        static Ui() { Theme.Appliquer(false); }
         public static float K = 1f;
         public static Action<Control> ApresPlacement;       // essais : imite le comportement exact de Windows
         public static bool SansQuestion;                     // essais automatiques
@@ -509,21 +530,21 @@ namespace MesOutilsPC
 
         public static Button Bouton(string texte, Color fond, Color encre, EventHandler action)
         {
-            Button b = new Button();
+            BoutonRond b = new BoutonRond();
             b.Text = texte; b.AutoSize = true; b.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             b.Padding = new Padding(P(8), P(3), P(8), P(3)); b.Margin = new Padding(0, 0, P(8), P(4));
             b.FlatStyle = FlatStyle.Flat; b.BackColor = fond; b.ForeColor = encre; b.UseMnemonic = false;
-            b.FlatAppearance.BorderColor = fond == Color.White ? Color.FromArgb(190, 196, 196) : fond;
+            b.FlatAppearance.BorderSize = 0;
             b.UseVisualStyleBackColor = false; b.Cursor = Cursors.Hand;
             b.Click += action;
             return b;
         }
-        public static Button Principal(string t, EventHandler a) { return Bouton(t, Lagon, Color.White, a); }
-        public static Button Simple(string t, EventHandler a) { return Bouton(t, Color.White, Encre, a); }
+        public static Button Principal(string t, EventHandler a) { return Bouton(t, Lagon, Blanc, a); }
+        public static Button Simple(string t, EventHandler a) { return Bouton(t, Carte, Encre, a); }
 
         public static void Activer(Button b, bool oui, Color fond)
         {
-            b.Enabled = oui; b.BackColor = oui ? fond : Eteint; b.FlatAppearance.BorderColor = b.BackColor;
+            b.Enabled = oui; b.BackColor = oui ? fond : Eteint;
         }
 
         public static Label Texte(string t)
@@ -532,7 +553,7 @@ namespace MesOutilsPC
             return l;
         }
 
-        public static Rangee Ligne(params Control[] c) { Rangee r = new Rangee(); r.Controls.AddRange(c); return r; }
+        public static Rangee Ligne(params Control[] c) { Rangee r = new Rangee(); foreach (Control x in c) { TextBoxBase t = x as TextBoxBase; r.Controls.Add(t == null ? x : new Cadre(t, P(32))); } return r; }
 
         // Donne à une ligne de tableau exactement la hauteur dont son contenu a besoin.
         public static void Regler(TableLayoutPanel t, int rang, Control c)
@@ -555,14 +576,13 @@ namespace MesOutilsPC
         {
             if (SansQuestion) { Dits.Add(texte); return ReponseEssai; }
             int r = -1;
-            using (Form f = new Form())
+            using (Dialogue f = new Dialogue(Nom, 600, 200))
             {
-                f.Text = Nom; f.Font = new Font("Segoe UI", 10f); f.BackColor = Fond; f.ForeColor = Encre; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = f.MinimizeBox = f.ShowInTaskbar = false; f.StartPosition = FormStartPosition.CenterParent;
-                Label l = new Label(); l.UseMnemonic = false; l.Text = texte; l.AutoSize = true; l.MaximumSize = new Size(P(560), 0); l.Location = new Point(P(20), P(18)); f.Controls.Add(l);
+                Label l = new Label(); l.UseMnemonic = false; l.Text = Lie(texte); l.AutoSize = true; l.MaximumSize = new Size(P(560), 0); l.Location = new Point(P(20), P(18)); f.Controls.Add(l);
                 int y = l.GetPreferredSize(new Size(P(560), 0)).Height + P(34);
                 for (int i = 0; i <= boutons.Length; i++)
                 {
-                    int n = i; bool annule = i == boutons.Length; Button b = Bouton(annule ? "Annuler" : boutons[i], i == 0 ? Lagon : Color.White, i == 0 ? Color.White : Encre, delegate { r = annule ? -1 : n; f.Close(); });
+                    int n = i; bool annule = i == boutons.Length; Button b = Bouton(annule ? "Annuler" : boutons[i], i == 0 ? Lagon : Carte, i == 0 ? Blanc : Encre, delegate { r = annule ? -1 : n; f.Close(); });
                     b.AutoSize = false; b.TextAlign = ContentAlignment.MiddleLeft; b.Size = new Size(P(560), P(36)); b.Location = new Point(P(20), y); y += P(42); f.Controls.Add(b); if (annule) f.CancelButton = b;
                 }
                 f.ClientSize = new Size(P(600), y + P(10)); f.ShowDialog(w);
@@ -573,13 +593,28 @@ namespace MesOutilsPC
         public static void Dire(IWin32Window w, string t)
         {
             if (SansQuestion) { Dits.Add(t); return; }
-            MessageBox.Show(w, t, Nom, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Message(w, t, false);
+        }
+        // Jamais de guillemet ni de « : » seul en début ou en fin de ligne.
+        public static string Lie(string t) { return t == null ? null : t.Replace("« ", "«\u00A0").Replace(" »", "\u00A0»").Replace(" :", "\u00A0:").Replace(" ?", "\u00A0?").Replace(" !", "\u00A0!"); }
+        // Une boîte de message aux couleurs du mode choisi. Pour une question, « Non » est choisi d'avance.
+        static bool Message(IWin32Window w, string t, bool question)
+        {
+            t = Lie(t);
+            bool oui = false; using (Dialogue f = new Dialogue(Nom, 520, 160))
+            {
+                Font p = new Font("Segoe UI", 10.5f); int lt = P(520) - P(96), h = Math.Max(P(44), TextRenderer.MeasureText(t, p, new Size(lt, 10000), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + P(6)); Label l = new Label { Text = t, UseMnemonic = false, AutoSize = false, Font = p, ForeColor = Encre, BackColor = Fond }; l.SetBounds(P(74), P(20), lt, h); f.Controls.Add(l);
+                f.Paint += delegate(object s, PaintEventArgs e) { Rectangle r = new Rectangle(P(20), P(18), P(38), P(38)); Rond.Remplir(e.Graphics, r, P(12), question ? Soleil : Lagon, Color.Empty, 0); using (Font i = new Font("Georgia", 17f, FontStyle.Bold | (question ? FontStyle.Regular : FontStyle.Italic))) TextRenderer.DrawText(e.Graphics, question ? "?" : "i", i, r, Blanc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding); };
+                Button b = question ? Simple("Non", delegate { f.Close(); }) : Principal("OK", delegate { f.Close(); }), a = question ? Principal("Oui", delegate { oui = true; f.Close(); }) : null; int y = P(20) + h + P(18), x = f.ClientSize.Width - P(20); foreach (Button k in new[] { b, a }) if (k != null) { k.AutoSize = false; k.SetBounds(x - P(96), y, P(96), P(34)); x -= P(104); f.Controls.Add(k); }
+                b.TabIndex = 0; f.CancelButton = b; f.AcceptButton = b; f.ActiveControl = b; f.ClientSize = new Size(f.ClientSize.Width, y + P(50)); try { if (question) System.Media.SystemSounds.Question.Play(); else System.Media.SystemSounds.Asterisk.Play(); } catch (Exception) { } f.ShowDialog(w);
+            }
+            return oui;
         }
 
         public static bool Demander(IWin32Window w, string t)
         {
             if (SansQuestion) { Dits.Add(t); return true; }
-            return MessageBox.Show(w, t, Nom, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            return Message(w, t, true);
         }
 
         public static void Ouvrir(IWin32Window w, string quoi, string avec)
@@ -604,21 +639,30 @@ namespace MesOutilsPC
             }
         }
 
+        public static string OuEnregistrer(IWin32Window w, string titre, string filtre, string dossier, string nom)
+        {
+            using (SaveFileDialog d = new SaveFileDialog())
+            {
+                d.Title = titre; d.Filter = filtre; d.InitialDirectory = !string.IsNullOrEmpty(dossier) && Directory.Exists(dossier) ? dossier : Lieux.Documents; d.FileName = nom; d.AddExtension = true; d.OverwritePrompt = true; d.RestoreDirectory = true;
+                return d.ShowDialog(w) == DialogResult.OK ? d.FileName : null;
+            }
+        }
+
         public static DataGridView Grille(bool cases, string titreCase, params Colonne[] colonnes)
         {
             DataGridView g = new DataGridView();
-            g.Dock = DockStyle.Fill; g.BackgroundColor = Color.White; g.BorderStyle = BorderStyle.None; g.Margin = new Padding(0);
+            g.Dock = DockStyle.Fill; g.BackgroundColor = Carte; g.BorderStyle = BorderStyle.None; g.Margin = new Padding(0);
             g.AllowUserToAddRows = false; g.AllowUserToDeleteRows = false; g.AllowUserToResizeRows = false; g.RowHeadersVisible = false;
             g.SelectionMode = DataGridViewSelectionMode.FullRowSelect; g.MultiSelect = false;
             g.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill; g.ScrollBars = ScrollBars.Vertical;
-            g.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal; g.GridColor = Color.FromArgb(232, 234, 234);
+            g.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal; g.GridColor = Filet;
             g.EnableHeadersVisualStyles = false; g.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
             g.Font = new Font("Segoe UI", 9.5f);
             DataGridViewCellStyle t = g.ColumnHeadersDefaultCellStyle;
-            t.BackColor = Color.White; t.ForeColor = Gris; t.SelectionBackColor = Color.White; t.SelectionForeColor = Gris; t.Font = g.Font;
+            t.BackColor = Carte; t.ForeColor = Gris; t.SelectionBackColor = Carte; t.SelectionForeColor = Gris; t.Font = g.Font;
             g.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing; g.ColumnHeadersHeight = P(32);
             g.RowTemplate.Height = P(30);
-            g.DefaultCellStyle.SelectionBackColor = LagonClair; g.DefaultCellStyle.SelectionForeColor = Encre; g.DefaultCellStyle.ForeColor = Encre; g.DefaultCellStyle.Font = g.Font;
+            g.DefaultCellStyle.BackColor = Carte; g.DefaultCellStyle.SelectionBackColor = LagonClair; g.DefaultCellStyle.SelectionForeColor = Encre; g.DefaultCellStyle.ForeColor = Encre; g.DefaultCellStyle.Font = g.Font;
             g.EditMode = DataGridViewEditMode.EditProgrammatically;
             if (cases)
             {
@@ -634,13 +678,13 @@ namespace MesOutilsPC
                 if (k.Droite) { c.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight; c.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight; }
                 g.Columns.Add(c);
             }
-            g.RowPrePaint += PeindreTitre;
+            g.RowPrePaint += PeindreTitre; g.CellPainting += PeindreCase; foreach (Control x in g.Controls) Theme.Barres(x);
             return g;
         }
 
         public static DataGridViewRow Rang(DataGridView g, object etiquette, params object[] valeurs)
         {
-            DataGridViewRow l = new DataGridViewRow(); l.CreateCells(g, valeurs); l.Height = P(30); l.Tag = etiquette;
+            DataGridViewRow l = new DataGridViewRow(); l.CreateCells(g, valeurs); l.Height = Math.Max(P(30), g.RowTemplate.Height); l.Tag = etiquette;
             return l;
         }
         public static DataGridViewRow RangTitre(DataGridView g, string texte)
@@ -648,6 +692,18 @@ namespace MesOutilsPC
             object[] v = new object[g.Columns.Count];
             for (int i = 0; i < v.Length; i++) v[i] = g.Columns[i] is DataGridViewCheckBoxColumn ? (object)false : "";
             return Rang(g, new Titre { Texte = texte }, v);
+        }
+
+        // « Garder » ou « Effacer », en toutes lettres.
+        static void Decision(Graphics g, Rectangle c, bool jeter)
+        {
+            Rectangle r = new Rectangle(c.X + P(6), c.Y + (c.Height - P(23)) / 2, c.Width - P(14), P(23)); Rond.Remplir(g, r, P(11), jeter ? Corail : LagonClair, jeter ? Corail : Theme.Melange(LagonClair, Lagon, 0.45), 1f); Icones.Dessiner(g, jeter ? "corbeille" : "ok", r.X + P(9), r.Y + P(5), P(13), jeter ? Blanc : Lagon, 2.4f);
+            using (Font f = new Font("Segoe UI", 8.8f, FontStyle.Bold)) TextRenderer.DrawText(g, jeter ? "Effacer" : "Garder", f, new Rectangle(r.X + P(26), r.Y, r.Width - P(28), r.Height), jeter ? Blanc : Theme.FamilleTexte(1), TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        }
+        static void PeindreCase(object s, DataGridViewCellPaintingEventArgs e)
+        {
+            DataGridView g = (DataGridView)s; if (e.RowIndex < 0 || e.ColumnIndex < 0 || !(g.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn) || g.Rows[e.RowIndex].Tag is Titre) return;
+            e.PaintBackground(e.CellBounds, true); if (g.Columns[e.ColumnIndex].Tag as string == "garder") { Decision(e.Graphics, e.CellBounds, object.Equals(e.Value, true)); e.Handled = true; return; } int c = P(17); Coche.Peindre(e.Graphics, new Rectangle(e.CellBounds.X + (e.CellBounds.Width - c) / 2, e.CellBounds.Y + (e.CellBounds.Height - c) / 2, c, c), object.Equals(e.Value, true), false); e.Handled = true;
         }
 
         static void PeindreTitre(object s, DataGridViewRowPrePaintEventArgs e)
@@ -744,7 +800,7 @@ namespace MesOutilsPC
     }
 
     // Liste « Où chercher », avec un dernier choix pour prendre un autre dossier.
-    public class ChoixLieu : ComboBox
+    public class ChoixLieu : Deroulante
     {
         const string Autre = "Un autre dossier ou un autre disque...";
         int precedent;
@@ -752,7 +808,7 @@ namespace MesOutilsPC
         public ChoixLieu(string cleReglage, List<Lieu> lieux, int defaut)
         {
             cle = cleReglage;
-            DropDownStyle = ComboBoxStyle.DropDownList; Width = Ui.P(270); Margin = new Padding(0, Ui.P(3), Ui.P(10), 0);
+            Width = Ui.P(270); Margin = new Padding(0, Ui.P(3), Ui.P(10), 0);
             foreach (Lieu l in lieux) Items.Add(l);
             Items.Add(Autre);
             string garde = Reglages.Get(cle);
@@ -793,7 +849,9 @@ namespace MesOutilsPC
         public Rangee() { Margin = new Padding(0); }
         int Disposer(int largeur, bool placer)
         {
-            int x = 0, y = 0, h = 0;
+            int x = 0, y = 0, h = 0, bas = 0; List<Control> rang = new List<Control>(); List<Rectangle> places = new List<Rectangle>();
+            // Une ligne pleine : chacun est centré en hauteur.
+            Action finir = delegate { for (int i = 0; placer && i < rang.Count; i++) { Rectangle r = places[i]; rang[i].SetBounds(r.X, y + (h - r.Height) / 2, r.Width, r.Height); } rang.Clear(); places.Clear(); y += h + bas; x = h = bas = 0; };
             foreach (Control c in Controls)
             {
                 Padding m = c.Margin; Size t = c.AutoSize && (c is ButtonBase || c is Label) ? c.GetPreferredSize(Size.Empty) : c.Size;
@@ -802,11 +860,10 @@ namespace MesOutilsPC
                     int l = Math.Max(Ui.P(120), Math.Min(c.MaximumSize.Width, largeur - m.Horizontal));
                     t = new Size(l, TextRenderer.MeasureText(c.Text, c.Font, new Size(l - Ui.P(6), 10000), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + Ui.P(4));
                 }
-                if (x > 0 && x + m.Horizontal + t.Width > largeur) { x = 0; y += h; h = 0; }
-                if (placer) c.SetBounds(x + m.Left, y + m.Top, t.Width, t.Height);
-                x += m.Horizontal + t.Width; h = Math.Max(h, m.Vertical + t.Height);
+                if (x > 0 && x + m.Horizontal + t.Width > largeur) finir();
+                rang.Add(c); places.Add(new Rectangle(x + m.Left, 0, t.Width, t.Height)); x += m.Horizontal + t.Width; h = Math.Max(h, t.Height); bas = Math.Max(bas, Math.Max(Ui.P(7), m.Bottom));
             }
-            return y + h;
+            if (rang.Count > 0) finir(); return y;
         }
         public int Hauteur(int largeur) { return Disposer(largeur, false); }
         protected override void OnLayout(LayoutEventArgs e)
@@ -820,21 +877,21 @@ namespace MesOutilsPC
     // Étiquette, case de saisie sur toute la largeur, bouton « Parcourir... ».
     public class LigneChemin : Panel, IHauteur
     {
-        public readonly TextBox Case = new TextBox(); readonly Label titre; readonly Button bouton; public event Action Change { add { } remove { } }
+        public readonly TextBox Case = new TextBox(); readonly Label titre; readonly Button bouton; readonly Cadre cadre; public event Action Change { add { } remove { } }
         public string Chemin { get { return Case.Text.Trim().Trim('"'); } }
         protected LigneChemin(string t, EventHandler parcourir)
         {
             Margin = new Padding(0, 0, 0, Ui.P(2)); titre = Ui.Texte(t); bouton = Ui.Simple("Parcourir...", parcourir); Case.AllowDrop = true;
             Case.DragEnter += delegate(object s, DragEventArgs e) { e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; };
             Case.DragDrop += delegate(object s, DragEventArgs e) { string[] f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null && f.Length > 0) Deposer(f[0]); };
-            Controls.Add(titre); Controls.Add(Case); Controls.Add(bouton);
+            Controls.Add(titre); cadre = new Cadre(Case, Ui.P(32)); Controls.Add(cadre); Controls.Add(bouton);
         }
         protected virtual void Deposer(string f) { Case.Text = f; }
         public int Hauteur(int largeur) { return bouton.GetPreferredSize(Size.Empty).Height + Ui.P(4); }
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e); Size b = bouton.GetPreferredSize(Size.Empty); int g = Math.Max(Ui.P(150), titre.GetPreferredSize(Size.Empty).Width + Ui.P(8)), l = ClientSize.Width - g - b.Width - Ui.P(8); if (l < 20) return;
-            titre.Location = new Point(0, Ui.P(7)); Case.SetBounds(g, (b.Height - Case.Height) / 2, l, Case.Height); bouton.SetBounds(ClientSize.Width - b.Width, 0, b.Width, b.Height);
+            titre.Location = new Point(0, Ui.P(7)); cadre.SetBounds(g, (b.Height - Ui.P(32)) / 2, l, Ui.P(32)); bouton.SetBounds(ClientSize.Width - b.Width, 0, b.Width, b.Height);
             if (Ui.ApresPlacement != null) Ui.ApresPlacement(this);
         }
     }
@@ -873,11 +930,11 @@ namespace MesOutilsPC
         public abstract string Nom { get; }
         public abstract string Resume { get; }
         protected readonly Pile haut = new Pile(); protected readonly TableLayoutPanel bas = new TableLayoutPanel();
-        protected readonly Panel zone = new Panel();
-        protected readonly Label etat = new Label(), vide = new Label();
+        protected readonly Panel zone = new CarteRonde();
+        protected readonly Label etat = new Label(); protected readonly PanneauVide vide = new PanneauVide(); public readonly Fiche Fiche;
         protected readonly FlowLayoutPanel boutonsBas = new FlowLayoutPanel();
         protected readonly Label total = new Label();
-        readonly ProgressBar barre = new ProgressBar();
+        readonly Jauge barre = new Jauge();
         readonly Button arreter;
         readonly TableLayoutPanel suivi = new TableLayoutPanel();
         BackgroundWorker travail;
@@ -887,10 +944,9 @@ namespace MesOutilsPC
             Dock = DockStyle.Fill; BackColor = Ui.Fond; ForeColor = Ui.Encre; Font = new Font("Segoe UI", 10f);
             TableLayoutPanel tout = new Tableau(); tout.Dock = DockStyle.Fill; tout.ColumnCount = 1; tout.RowCount = 5;
             tout.Padding = new Padding(Ui.P(18), Ui.P(14), Ui.P(18), Ui.P(12)); tout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            tout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); tout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); tout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            tout.RowStyles.Add(new RowStyle(SizeType.Absolute, Ui.P(54))); tout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); tout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             tout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); tout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            Label titre = new Label(); titre.AutoSize = true; titre.Font = new Font("Segoe UI", 16f, FontStyle.Bold); titre.Margin = new Padding(0, 0, 0, Ui.P(8)); titre.Text = Nom;
-            tout.Controls.Add(titre, 0, 0);
+            Fiche = Catalogue.De(GetType()); tout.Controls.Add(new EnTete(Nom, Fiche, Fiche.Etapes == null ? null : Ui.Simple("Comment ça marche ?", delegate { Catalogue.Expliquer(this, Nom, Fiche); })), 0, 0);
             tout.Controls.Add(haut, 0, 1);
 
             suivi.AutoSize = true; suivi.Dock = DockStyle.Fill; suivi.ColumnCount = 2; suivi.Margin = new Padding(0, Ui.P(2), 0, Ui.P(8));
@@ -902,8 +958,8 @@ namespace MesOutilsPC
             suivi.Controls.Add(etat, 0, 0); suivi.Controls.Add(arreter, 1, 0); suivi.Controls.Add(barre, 0, 1); suivi.SetColumnSpan(barre, 2);
             tout.Controls.Add(suivi, 0, 2);
 
-            zone.Dock = DockStyle.Fill; zone.BackColor = Color.White; zone.Margin = new Padding(0, 0, 0, Ui.P(10)); zone.Padding = new Padding(Ui.P(8));
-            vide.Dock = DockStyle.Fill; vide.TextAlign = ContentAlignment.MiddleCenter; vide.ForeColor = Ui.Gris; vide.BackColor = Color.White; vide.UseMnemonic = false;
+            zone.Dock = DockStyle.Fill; zone.Margin = new Padding(0, 0, 0, Ui.P(10)); zone.Padding = new Padding(Ui.P(10));
+            vide.Dock = DockStyle.Fill; vide.Icone = Fiche.Icone; vide.Famille = Fiche.Famille; vide.Etapes = Fiche.Etapes; vide.Depot = Fiche.Depot;
             zone.Controls.Add(vide);
             tout.Controls.Add(zone, 0, 3);
 
@@ -914,7 +970,27 @@ namespace MesOutilsPC
             bas.Controls.Add(total, 0, 0); bas.Controls.Add(boutonsBas, 1, 0);
             tout.Controls.Add(bas, 0, 4);
             Controls.Add(tout); Ui.Regler(tout, 1, haut);
+            // Un fichier déposé n'importe où sur la page est pris par l'outil, ou par l'accueil s'il ne sait pas quoi en faire.
+            AllowDrop = true; DragEnter += delegate(object s, DragEventArgs e) { e.Effect = !Occupe && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; };
+            DragDrop += delegate(object s, DragEventArgs e) { string[] f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null && f.Length > 0 && !Occupe) BeginInvoke(new Action(delegate { Deposer(f); })); };
         }
+
+        public virtual void Deposer(string[] f) { Proposer(f); }
+        protected void Proposer(string[] f) { Fenetre w = FindForm() as Fenetre; if (w != null) Envoi.Proposer(w, f); }
+        protected static string Dossier(string[] f) { return Directory.Exists(f[0]) ? f[0] : Path.GetDirectoryName(Path.GetFullPath(f[0])); }
+
+        // Tri, clic droit et icônes. L'aperçu à droite est fourni avec un bouton pour le cacher.
+        protected Atout Enrichir(DataGridView g, int nom, bool tri, Func<object, string> chemin) { return new Atout(g, chemin, nom, tri, chemin == null ? null : new Action<string>(delegate(string p) { Proposer(new[] { p }); })); }
+        public Apercu Vue; bool vueVoulue = true;
+        protected void AvecApercu(Func<object, string> chemin, params DataGridView[] g) { AvecVue(delegate(object o) { Vue.Montrer(o == null ? null : chemin(o)); }, g); }
+        protected void AvecVue(Action<object> voir, params DataGridView[] g)
+        {
+            Vue = new Apercu(); Vue.Dock = DockStyle.Right; Vue.Width = Ui.P(290); Vue.Visible = false; Vue.Ouvert = delegate(string p) { Ui.OuvrirFichier(this, p, false); }; zone.Controls.Add(Vue);
+            foreach (DataGridView x in g) { DataGridView y = x; y.SelectionChanged += delegate { if (Vue.Visible && y.Visible) voir(y.SelectedRows.Count == 0 ? null : y.SelectedRows[0].Tag); }; }
+            Button b = Ui.Simple("Aperçu", delegate { vueVoulue = !vueVoulue; PlacerVue(); if (Vue.Visible) foreach (DataGridView y in g) if (y.Visible && y.SelectedRows.Count > 0) voir(y.SelectedRows[0].Tag); }); boutonsBas.Controls.Add(b); zone.Resize += delegate { PlacerVue(); };
+        }
+        void PlacerVue() { if (Vue != null) Vue.Visible = vueVoulue && contenuVisible && zone.Width > Ui.P(700); }
+        bool contenuVisible;
 
         public bool Occupe { get { return travail != null && travail.IsBusy; } }
         public string Etat { get { return etat.Text; } }
@@ -923,7 +999,7 @@ namespace MesOutilsPC
 
         protected void Montrer(Control c, bool rempli, string texteVide)
         {
-            c.Visible = rempli; vide.Visible = !rempli; vide.Text = texteVide;
+            c.Visible = rempli; vide.Visible = !rempli; vide.Text = texteVide; contenuVisible = rempli; if (Vue != null) { Vue.Visible = vueVoulue && rempli && zone.Width > Ui.P(700); if (!rempli) Vue.Vider("Cliquez sur un fichier\npour le voir ici."); }
         }
 
         // Lance un travail long sans bloquer la fenêtre. Une erreur s'affiche toujours, avec la marche à suivre.
@@ -935,7 +1011,7 @@ namespace MesOutilsPC
             Suivi s = new Suivi();
             s.DoitArreter = delegate { return w.CancellationPending; };
             s.Avancement = delegate(string t, int p) { w.ReportProgress(p, t); };
-            EnTravail(true); etat.Text = depart;
+            EnTravail(true); etat.Text = depart; vide.Etapes = null; vide.Depot = null; Stopwatch duree = Stopwatch.StartNew();
             w.DoWork += delegate(object o, DoWorkEventArgs e)
             {
                 try { e.Result = faire(s); }
@@ -950,7 +1026,7 @@ namespace MesOutilsPC
             };
             w.RunWorkerCompleted += delegate(object o, RunWorkerCompletedEventArgs e)
             {
-                EnTravail(false);
+                EnTravail(false); if (duree.Elapsed.TotalSeconds > 8 && !e.Cancelled) Natif.Signaler(FindForm());
                 if (e.Error != null) { etat.Text = "Arrêt sur un problème : " + e.Error.Message + " Vous pouvez réessayer."; Interrompu(); return; }
                 if (e.Cancelled) { etat.Text = "Arrêté à votre demande."; Interrompu(); return; }
                 fini(e.Result);
@@ -965,7 +1041,406 @@ namespace MesOutilsPC
         }
     }
     // Le numéro augmente d'un à chaque version publiée.
-    public static class Edition { public const int Numero = 4; public const string Date = "31/12/2026"; }
+    public static class Edition { public const int Numero = 5; public const string Date = "31/12/2026"; }
+
+    // Dessins des icônes (Lucide, licence ISC), en traits, pour rester nets à toutes les tailles.
+    public static class Icones
+    {
+        static readonly Dictionary<string, string> traits = new Dictionary<string, string> {
+            { "accueil", "M15 21L15 13C15 12.82 14.95 12.65 14.87 12.5C14.78 12.35 14.65 12.22 14.5 12.13C14.35 12.05 14.18 12 14 12L10 12C9.82 12 9.65 12.05 9.5 12.13C9.35 12.22 9.22 12.35 9.13 12.5C9.05 12.65 9 12.82 9 13L9 21M3 10C3 9.71 3.06 9.42 3.19 9.16C3.31 8.89 3.49 8.66 3.71 8.47L10.71 2.47C10.95 2.27 11.23 2.13 11.54 2.05C11.84 1.98 12.16 1.98 12.46 2.05C12.77 2.13 13.05 2.27 13.29 2.47L20.29 8.47C20.51 8.66 20.69 8.89 20.81 9.16C20.94 9.42 21 9.71 21 10L21 19C21 19.35 20.91 19.7 20.73 20C20.56 20.3 20.3 20.56 20 20.73C19.7 20.91 19.35 21 19 21L5 21C4.65 21 4.3 20.91 4 20.73C3.7 20.56 3.44 20.3 3.27 20C3.09 19.7 3 19.35 3 19Z" },
+            { "recherche", "M21 21L16.66 16.66M19 11C19 12.4 18.63 13.78 17.93 15C17.23 16.22 16.22 17.23 15 17.93C13.78 18.63 12.4 19 11 19C9.6 19 8.22 18.63 7 17.93C5.78 17.23 4.77 16.22 4.07 15C3.37 13.78 3 12.4 3 11C3 9.6 3.37 8.22 4.07 7C4.77 5.78 5.78 4.77 7 4.07C8.22 3.37 9.6 3 11 3C12.4 3 13.78 3.37 15 4.07C16.22 4.77 17.23 5.78 17.93 7C18.63 8.22 19 9.6 19 11Z" },
+            { "versions", "M6 22C5.65 22 5.3 21.91 5 21.73C4.7 21.56 4.44 21.3 4.27 21C4.09 20.7 4 20.35 4 20L4 4C4 3.65 4.09 3.3 4.27 3C4.44 2.7 4.7 2.44 5 2.27C5.3 2.09 5.65 2 6 2L14 2C14.32 2 14.63 2.06 14.92 2.18C15.21 2.3 15.48 2.48 15.7 2.71L19.29 6.29C19.52 6.52 19.7 6.78 19.82 7.08C19.94 7.37 20 7.68 20 8L20 20C20 20.35 19.91 20.7 19.73 21C19.56 21.3 19.3 21.56 19 21.73C18.7 21.91 18.35 22 18 22ZM9 10L15 10M12 13L12 7M9 17L15 17" },
+            { "pdf", "M6 22C5.65 22 5.3 21.91 5 21.73C4.7 21.56 4.44 21.3 4.27 21C4.09 20.7 4 20.35 4 20L4 4C4 3.65 4.09 3.3 4.27 3C4.44 2.7 4.7 2.44 5 2.27C5.3 2.09 5.65 2 6 2L14 2C14.32 2 14.63 2.06 14.92 2.18C15.21 2.3 15.48 2.48 15.7 2.71L19.29 6.29C19.52 6.52 19.7 6.78 19.82 7.08C19.94 7.37 20 7.68 20 8L20 20C20 20.35 19.91 20.7 19.73 21C19.56 21.3 19.3 21.56 19 21.73C18.7 21.91 18.35 22 18 22ZM14 2L14 7C14 7.18 14.05 7.35 14.13 7.5C14.22 7.65 14.35 7.78 14.5 7.87C14.65 7.95 14.82 8 15 8L20 8M10 9L8 9M16 13L8 13M16 17L8 17" },
+            { "leger", "M12.67 19C12.93 19 13.19 18.95 13.44 18.85C13.68 18.75 13.9 18.6 14.09 18.41L20.24 12.24C20.99 11.49 21.52 10.57 21.79 9.55C22.07 8.53 22.07 7.46 21.79 6.44C21.52 5.42 20.99 4.5 20.24 3.75C19.49 3 18.57 2.47 17.55 2.2C16.53 1.92 15.46 1.92 14.44 2.2C13.42 2.47 12.5 3 11.75 3.75L5.59 9.91C5.4 10.1 5.25 10.32 5.15 10.56C5.05 10.81 5 11.07 5 11.33L5 18C5 18.18 5.05 18.35 5.13 18.5C5.22 18.65 5.35 18.78 5.5 18.87C5.65 18.95 5.82 19 6 19ZM16 8L2 22M17.5 15L9 15" },
+            { "stylo", "M13 21L21 21M21.17 6.81C21.52 6.46 21.78 6.03 21.9 5.55C22.03 5.07 22.03 4.57 21.9 4.09C21.78 3.61 21.52 3.18 21.17 2.83C20.82 2.48 20.39 2.22 19.91 2.1C19.43 1.97 18.93 1.97 18.45 2.1C17.97 2.22 17.54 2.48 17.19 2.83L3.84 16.17C3.61 16.41 3.44 16.69 3.34 17L2.02 21.36C2 21.43 1.99 21.5 2 21.57C2.02 21.64 2.04 21.71 2.08 21.77C2.12 21.83 2.17 21.88 2.23 21.92C2.29 21.96 2.36 21.98 2.43 21.99C2.5 22 2.58 22 2.64 21.98L7 20.66C7.31 20.56 7.6 20.39 7.83 20.16Z" },
+            { "doublons", "M10 8L20 8C20.35 8 20.7 8.09 21 8.27C21.3 8.44 21.56 8.7 21.73 9C21.91 9.3 22 9.65 22 10L22 20C22 20.35 21.91 20.7 21.73 21C21.56 21.3 21.3 21.56 21 21.73C20.7 21.91 20.35 22 20 22L10 22C9.65 22 9.3 21.91 9 21.73C8.7 21.56 8.44 21.3 8.27 21C8.09 20.7 8 20.35 8 20L8 10C8 9.65 8.09 9.3 8.27 9C8.44 8.7 8.7 8.44 9 8.27C9.3 8.09 9.65 8 10 8ZM4 16C2.9 16 2 15.1 2 14L2 4C2 2.9 2.9 2 4 2L14 2C15.1 2 16 2.9 16 4" },
+            { "photos", "M22 11L20.7 9.7C20.48 9.48 20.22 9.3 19.92 9.18C19.63 9.06 19.32 8.99 19 8.99C18.68 8.99 18.37 9.06 18.08 9.18C17.78 9.3 17.52 9.48 17.3 9.7L11 16M4 8C3.65 8 3.3 8.09 3 8.27C2.7 8.44 2.44 8.7 2.27 9C2.09 9.3 2 9.65 2 10L2 20C2 20.35 2.09 20.7 2.27 21C2.44 21.3 2.7 21.56 3 21.73C3.3 21.91 3.65 22 4 22L14 22C14.35 22 14.7 21.91 15 21.73C15.3 21.56 15.56 21.3 15.73 21C15.91 20.7 16 20.35 16 20M14 7C14 7.18 13.95 7.35 13.87 7.5C13.78 7.65 13.65 7.78 13.5 7.87C13.35 7.95 13.18 8 13 8C12.82 8 12.65 7.95 12.5 7.87C12.35 7.78 12.22 7.65 12.13 7.5C12.05 7.35 12 7.18 12 7C12 6.82 12.05 6.65 12.13 6.5C12.22 6.35 12.35 6.22 12.5 6.13C12.65 6.05 12.82 6 13 6C13.18 6 13.35 6.05 13.5 6.13C13.65 6.22 13.78 6.35 13.87 6.5C13.95 6.65 14 6.82 14 7ZM10 2L20 2C20.35 2 20.7 2.09 21 2.27C21.3 2.44 21.56 2.7 21.73 3C21.91 3.3 22 3.65 22 4L22 14C22 14.35 21.91 14.7 21.73 15C21.56 15.3 21.3 15.56 21 15.73C20.7 15.91 20.35 16 20 16L10 16C9.65 16 9.3 15.91 9 15.73C8.7 15.56 8.44 15.3 8.27 15C8.09 14.7 8 14.35 8 14L8 4C8 3.65 8.09 3.3 8.27 3C8.44 2.7 8.7 2.44 9 2.27C9.3 2.09 9.65 2 10 2Z" },
+            { "carte", "M21 12C21.55 12 22 11.55 21.95 11C21.8 9.48 21.3 8.01 20.49 6.71C19.68 5.42 18.58 4.32 17.28 3.51C15.99 2.7 14.52 2.2 13 2.05C12.45 2 12 2.45 12 3L12 11C12 11.18 12.05 11.35 12.13 11.5C12.22 11.65 12.35 11.78 12.5 11.87C12.65 11.95 12.82 12 13 12ZM21.21 15.89C20.57 17.39 19.58 18.72 18.31 19.75C17.05 20.78 15.54 21.49 13.94 21.8C12.34 22.12 10.68 22.04 9.12 21.57C7.56 21.1 6.13 20.26 4.97 19.11C3.81 17.96 2.94 16.54 2.46 14.98C1.97 13.43 1.87 11.77 2.17 10.16C2.47 8.56 3.16 7.05 4.17 5.77C5.19 4.49 6.5 3.48 8 2.83" },
+            { "renommer", "M12 20L11 20C10.65 20 10.3 19.91 10 19.73C9.7 19.56 9.44 19.3 9.27 19C9.09 18.7 9 18.35 9 18C9 18.35 8.91 18.7 8.73 19C8.56 19.3 8.3 19.56 8 19.73C7.7 19.91 7.35 20 7 20L6 20M13 8L20 8C20.35 8 20.7 8.09 21 8.27C21.3 8.44 21.56 8.7 21.73 9C21.91 9.3 22 9.65 22 10L22 14C22 14.35 21.91 14.7 21.73 15C21.56 15.3 21.3 15.56 21 15.73C20.7 15.91 20.35 16 20 16L13 16M5 16L4 16C3.65 16 3.3 15.91 3 15.73C2.7 15.56 2.44 15.3 2.27 15C2.09 14.7 2 14.35 2 14L2 10C2 9.65 2.09 9.3 2.27 9C2.44 8.7 2.7 8.44 3 8.27C3.3 8.09 3.65 8 4 8L5 8M6 4L7 4C7.35 4 7.7 4.09 8 4.27C8.3 4.44 8.56 4.7 8.73 5C8.91 5.3 9 5.65 9 6C9 5.65 9.09 5.3 9.27 5C9.44 4.7 9.7 4.44 10 4.27C10.3 4.09 10.65 4 11 4L12 4M9 6L9 18" },
+            { "mots", "M13.17 2C13.43 2 13.69 2.05 13.94 2.15C14.18 2.25 14.4 2.4 14.59 2.59L21.3 9.3C21.52 9.52 21.7 9.78 21.82 10.08C21.94 10.37 22.01 10.68 22.01 11C22.01 11.32 21.94 11.63 21.82 11.92C21.7 12.22 21.52 12.48 21.3 12.7L16.7 17.3C16.48 17.52 16.22 17.7 15.92 17.82C15.63 17.94 15.32 18.01 15 18.01C14.68 18.01 14.37 17.94 14.08 17.82C13.78 17.7 13.52 17.52 13.3 17.3L6.59 10.59C6.4 10.4 6.25 10.18 6.15 9.94C6.05 9.69 6 9.43 6 9.17L6 3C6 2.82 6.05 2.65 6.13 2.5C6.22 2.35 6.35 2.22 6.5 2.13C6.65 2.05 6.82 2 7 2ZM2 7L2 13.17C2 13.43 2.05 13.69 2.15 13.94C2.25 14.18 2.4 14.4 2.59 14.59L9.3 21.3C9.57 21.57 9.91 21.78 10.28 21.9C10.66 22.01 11.05 22.04 11.44 21.97C11.82 21.89 12.18 21.73 12.49 21.49M11 6.5C11 6.59 10.98 6.67 10.93 6.75C10.89 6.83 10.83 6.89 10.75 6.93C10.67 6.98 10.59 7 10.5 7C10.41 7 10.33 6.98 10.25 6.93C10.17 6.89 10.11 6.83 10.07 6.75C10.02 6.67 10 6.59 10 6.5C10 6.41 10.02 6.33 10.07 6.25C10.11 6.17 10.17 6.11 10.25 6.07C10.33 6.02 10.41 6 10.5 6C10.59 6 10.67 6.02 10.75 6.07C10.83 6.11 10.89 6.17 10.93 6.25C10.98 6.33 11 6.41 11 6.5Z" },
+            { "photo", "M5 3L19 3C19.35 3 19.7 3.09 20 3.27C20.3 3.44 20.56 3.7 20.73 4C20.91 4.3 21 4.65 21 5L21 19C21 19.35 20.91 19.7 20.73 20C20.56 20.3 20.3 20.56 20 20.73C19.7 20.91 19.35 21 19 21L5 21C4.65 21 4.3 20.91 4 20.73C3.7 20.56 3.44 20.3 3.27 20C3.09 19.7 3 19.35 3 19L3 5C3 4.65 3.09 4.3 3.27 4C3.44 3.7 3.7 3.44 4 3.27C4.3 3.09 4.65 3 5 3ZM11 9C11 9.35 10.91 9.7 10.73 10C10.56 10.3 10.3 10.56 10 10.73C9.7 10.91 9.35 11 9 11C8.65 11 8.3 10.91 8 10.73C7.7 10.56 7.44 10.3 7.27 10C7.09 9.7 7 9.35 7 9C7 8.65 7.09 8.3 7.27 8C7.44 7.7 7.7 7.44 8 7.27C8.3 7.09 8.65 7 9 7C9.35 7 9.7 7.09 10 7.27C10.3 7.44 10.56 7.7 10.73 8C10.91 8.3 11 8.65 11 9ZM21 15L17.91 11.91C17.67 11.67 17.36 11.49 17.02 11.4C16.68 11.31 16.32 11.31 15.98 11.4C15.64 11.49 15.33 11.67 15.09 11.91L6 21" },
+            { "comparer", "M9 20L4 20C3.65 20 3.3 19.91 3 19.73C2.7 19.56 2.44 19.3 2.27 19C2.09 18.7 2 18.35 2 18L2 5C2 4.65 2.09 4.3 2.27 4C2.44 3.7 2.7 3.44 3 3.27C3.3 3.09 3.65 3 4 3L7.9 3C8.23 3 8.56 3.08 8.86 3.23C9.15 3.39 9.41 3.62 9.59 3.9L10.4 5.1C10.58 5.38 10.83 5.6 11.12 5.76C11.41 5.92 11.74 6 12.07 6L20 6C20.35 6 20.7 6.09 21 6.27C21.3 6.44 21.56 6.7 21.73 7C21.91 7.3 22 7.65 22 8L22 8.5M12 10L12 14L16 14M12 14L13.54 12.39C14.11 11.84 14.81 11.44 15.57 11.21C16.33 10.98 17.14 10.94 17.92 11.09C18.7 11.23 19.44 11.56 20.07 12.05C20.7 12.54 21.2 13.17 21.54 13.89M22 22L22 18L18 18M22 18L20.46 19.61C19.89 20.16 19.19 20.56 18.43 20.79C17.67 21.02 16.86 21.06 16.08 20.91C15.3 20.77 14.56 20.44 13.93 19.95C13.3 19.46 12.8 18.83 12.46 18.11" },
+            { "sauver", "M20 13C20 18 16.5 20.5 12.34 21.95C12.23 21.99 12.12 22 12 22C11.89 22 11.78 21.98 11.67 21.94C7.5 20.5 4 18 4 13L4 6C4 5.82 4.05 5.65 4.13 5.5C4.22 5.35 4.35 5.22 4.5 5.13C4.65 5.05 4.82 5 5 5C7 5 9.5 3.8 11.24 2.28C11.38 2.16 11.55 2.08 11.73 2.03C11.91 1.99 12.09 1.99 12.27 2.03C12.45 2.08 12.62 2.16 12.76 2.28C14.51 3.81 17 5 19 5C19.18 5 19.35 5.05 19.5 5.13C19.65 5.22 19.78 5.35 19.87 5.5C19.95 5.65 20 5.82 20 6ZM9 12L11 14L15 10" },
+            { "bilan", "M22 12L19.52 12C19.23 12 18.94 12.06 18.68 12.18C18.42 12.3 18.18 12.48 17.99 12.7C17.81 12.92 17.67 13.18 17.59 13.46L15.24 21.82C15.23 21.86 15.21 21.9 15.17 21.93C15.14 21.96 15.11 21.98 15.06 21.99C15.02 22 14.98 22 14.94 21.99C14.89 21.98 14.86 21.96 14.83 21.93C14.79 21.9 14.77 21.86 14.76 21.82L9.24 2.18C9.23 2.14 9.21 2.1 9.17 2.07C9.14 2.04 9.11 2.02 9.06 2.01C9.02 2 8.98 2 8.94 2.01C8.89 2.02 8.86 2.04 8.83 2.07C8.79 2.1 8.77 2.14 8.76 2.18L6.41 10.54C6.33 10.82 6.19 11.08 6.01 11.3C5.82 11.52 5.59 11.69 5.33 11.81C5.06 11.94 4.78 12 4.49 12L2 12" },
+            { "cle", "M14.7 6.3C14.58 6.42 14.49 6.58 14.45 6.74C14.4 6.91 14.4 7.09 14.45 7.26C14.49 7.42 14.58 7.58 14.7 7.7L16.3 9.3C16.42 9.42 16.58 9.51 16.74 9.55C16.91 9.6 17.09 9.6 17.26 9.55C17.42 9.51 17.58 9.42 17.7 9.3L20.81 6.19C21.13 5.87 21.67 5.97 21.79 6.41C22.03 7.29 22.07 8.21 21.9 9.1C21.74 10 21.37 10.84 20.83 11.57C20.28 12.3 19.58 12.9 18.78 13.32C17.97 13.74 17.08 13.98 16.17 14C15.26 14.03 14.36 13.84 13.53 13.47L5.62 21.38C5.36 21.64 5.03 21.83 4.67 21.93C4.31 22.03 3.93 22.03 3.57 21.93C3.21 21.83 2.88 21.64 2.62 21.38C2.36 21.12 2.17 20.79 2.07 20.43C1.98 20.07 1.98 19.69 2.07 19.33C2.17 18.97 2.36 18.64 2.62 18.38L10.53 10.47C10.16 9.64 9.97 8.74 10 7.83C10.02 6.92 10.26 6.03 10.68 5.22C11.1 4.42 11.7 3.72 12.43 3.17C13.16 2.63 14 2.26 14.9 2.1C15.79 1.93 16.71 1.97 17.59 2.21C18.03 2.33 18.13 2.87 17.81 3.19Z" },
+            { "wifi", "M12 20L12.01 20M2 8.82C3.82 7.19 6.01 6.03 8.39 5.44C10.76 4.85 13.24 4.85 15.61 5.44C17.99 6.03 20.18 7.19 22 8.82M5 12.86C6.24 11.65 7.77 10.78 9.44 10.33C11.12 9.89 12.88 9.89 14.56 10.33C16.23 10.78 17.76 11.65 19 12.86M8.5 16.43C9.12 15.82 9.88 15.39 10.72 15.17C11.56 14.94 12.44 14.94 13.28 15.17C14.12 15.39 14.88 15.82 15.5 16.43" },
+            { "propre", "M11.02 2.81C11.05 2.66 11.11 2.52 11.2 2.4C11.3 2.27 11.42 2.17 11.55 2.1C11.69 2.03 11.85 2 12 2C12.15 2 12.31 2.03 12.45 2.1C12.58 2.17 12.7 2.27 12.8 2.4C12.89 2.52 12.95 2.66 12.98 2.81L14.03 8.37C14.08 8.63 14.19 8.88 14.33 9.11C14.48 9.33 14.67 9.52 14.89 9.67C15.12 9.81 15.37 9.92 15.63 9.97L21.19 11.02C21.34 11.05 21.48 11.11 21.6 11.2C21.73 11.3 21.83 11.42 21.9 11.55C21.97 11.69 22 11.85 22 12C22 12.15 21.97 12.31 21.9 12.45C21.83 12.58 21.73 12.7 21.6 12.8C21.48 12.89 21.34 12.95 21.19 12.98L15.63 14.03C15.37 14.08 15.12 14.19 14.89 14.33C14.67 14.48 14.48 14.67 14.33 14.89C14.19 15.12 14.08 15.37 14.03 15.63L12.98 21.19C12.95 21.34 12.89 21.48 12.8 21.6C12.7 21.73 12.58 21.83 12.45 21.9C12.31 21.97 12.15 22 12 22C11.85 22 11.69 21.97 11.55 21.9C11.42 21.83 11.3 21.73 11.2 21.6C11.11 21.48 11.05 21.34 11.02 21.19L9.97 15.63C9.92 15.37 9.81 15.12 9.67 14.89C9.52 14.67 9.33 14.48 9.11 14.33C8.88 14.19 8.63 14.08 8.37 14.03L2.81 12.98C2.66 12.95 2.52 12.89 2.4 12.8C2.27 12.7 2.17 12.58 2.1 12.45C2.03 12.31 2 12.15 2 12C2 11.85 2.03 11.69 2.1 11.55C2.17 11.42 2.27 11.3 2.4 11.2C2.52 11.11 2.66 11.05 2.81 11.02L8.37 9.97C8.63 9.92 8.88 9.81 9.11 9.67C9.33 9.52 9.52 9.33 9.67 9.11C9.81 8.88 9.92 8.63 9.97 8.37ZM20 2L20 6M22 4L18 4M6 20C6 20.35 5.91 20.7 5.73 21C5.56 21.3 5.3 21.56 5 21.73C4.7 21.91 4.35 22 4 22C3.65 22 3.3 21.91 3 21.73C2.7 21.56 2.44 21.3 2.27 21C2.09 20.7 2 20.35 2 20C2 19.65 2.09 19.3 2.27 19C2.44 18.7 2.7 18.44 3 18.27C3.3 18.09 3.65 18 4 18C4.35 18 4.7 18.09 5 18.27C5.3 18.44 5.56 18.7 5.73 19C5.91 19.3 6 19.65 6 20Z" },
+            { "maj", "M12 15L12 3M21 15L21 19C21 19.35 20.91 19.7 20.73 20C20.56 20.3 20.3 20.56 20 20.73C19.7 20.91 19.35 21 19 21L5 21C4.65 21 4.3 20.91 4 20.73C3.7 20.56 3.44 20.3 3.27 20C3.09 19.7 3 19.35 3 19L3 15M7 10L12 15L17 10" },
+            { "imprimante", "M6 18L4 18C3.65 18 3.3 17.91 3 17.73C2.7 17.56 2.44 17.3 2.27 17C2.09 16.7 2 16.35 2 16L2 11C2 10.65 2.09 10.3 2.27 10C2.44 9.7 2.7 9.44 3 9.27C3.3 9.09 3.65 9 4 9L20 9C20.35 9 20.7 9.09 21 9.27C21.3 9.44 21.56 9.7 21.73 10C21.91 10.3 22 10.65 22 11L22 16C22 16.35 21.91 16.7 21.73 17C21.56 17.3 21.3 17.56 21 17.73C20.7 17.91 20.35 18 20 18L18 18M6 9L6 3C6 2.82 6.05 2.65 6.13 2.5C6.22 2.35 6.35 2.22 6.5 2.13C6.65 2.05 6.82 2 7 2L17 2C17.18 2 17.35 2.05 17.5 2.13C17.65 2.22 17.78 2.35 17.87 2.5C17.95 2.65 18 2.82 18 3L18 9M7 14L17 14C17.18 14 17.35 14.05 17.5 14.13C17.65 14.22 17.78 14.35 17.87 14.5C17.95 14.65 18 14.82 18 15L18 21C18 21.18 17.95 21.35 17.87 21.5C17.78 21.65 17.65 21.78 17.5 21.87C17.35 21.95 17.18 22 17 22L7 22C6.82 22 6.65 21.95 6.5 21.87C6.35 21.78 6.22 21.65 6.13 21.5C6.05 21.35 6 21.18 6 21L6 15C6 14.82 6.05 14.65 6.13 14.5C6.22 14.35 6.35 14.22 6.5 14.13C6.65 14.05 6.82 14 7 14Z" },
+            { "internet", "M22 12C22 13.76 21.54 15.48 20.66 17C19.78 18.52 18.52 19.78 17 20.66C15.48 21.54 13.76 22 12 22C10.24 22 8.52 21.54 7 20.66C5.48 19.78 4.22 18.52 3.34 17C2.46 15.48 2 13.76 2 12C2 10.24 2.46 8.52 3.34 7C4.22 5.48 5.48 4.22 7 3.34C8.52 2.46 10.24 2 12 2C13.76 2 15.48 2.46 17 3.34C18.52 4.22 19.78 5.48 20.66 7C21.54 8.52 22 10.24 22 12ZM12 2C10.3 3.79 9.08 5.97 8.46 8.36C7.85 10.75 7.85 13.25 8.46 15.64C9.08 18.03 10.3 20.21 12 22C13.7 20.21 14.92 18.03 15.54 15.64C16.15 13.25 16.15 10.75 15.54 8.36C14.92 5.97 13.7 3.79 12 2M2 12L22 12" },
+            { "son", "M11 4.7C11 4.59 10.97 4.48 10.92 4.38C10.87 4.28 10.8 4.2 10.71 4.13C10.62 4.07 10.52 4.02 10.41 4.01C10.3 3.99 10.18 4 10.08 4.03C9.97 4.07 9.88 4.13 9.8 4.2L6.41 7.59C6.28 7.72 6.13 7.82 5.96 7.89C5.78 7.96 5.6 8 5.42 8L3 8C2.82 8 2.65 8.05 2.5 8.13C2.35 8.22 2.22 8.35 2.13 8.5C2.05 8.65 2 8.82 2 9L2 15C2 15.18 2.05 15.35 2.13 15.5C2.22 15.65 2.35 15.78 2.5 15.87C2.65 15.95 2.82 16 3 16L5.42 16C5.6 16 5.78 16.04 5.96 16.11C6.13 16.18 6.28 16.28 6.41 16.41L9.8 19.8C9.87 19.88 9.97 19.93 10.08 19.97C10.18 20 10.3 20.01 10.41 20C10.52 19.98 10.62 19.93 10.71 19.87C10.8 19.8 10.87 19.72 10.92 19.62C10.97 19.52 11 19.41 11 19.3ZM16 9C16.43 9.57 16.73 10.23 16.89 10.94C17.04 11.64 17.04 12.36 16.89 13.06C16.73 13.77 16.43 14.43 16 15M19.36 18.36C20.2 17.53 20.86 16.54 21.31 15.44C21.77 14.35 22 13.18 22 12C22 10.82 21.77 9.65 21.31 8.56C20.86 7.46 20.2 6.47 19.36 5.64" },
+            { "fenetre", "M4 4L20 4C20.35 4 20.7 4.09 21 4.27C21.3 4.44 21.56 4.7 21.73 5C21.91 5.3 22 5.65 22 6L22 18C22 18.35 21.91 18.7 21.73 19C21.56 19.3 21.3 19.56 21 19.73C20.7 19.91 20.35 20 20 20L4 20C3.65 20 3.3 19.91 3 19.73C2.7 19.56 2.44 19.3 2.27 19C2.09 18.7 2 18.35 2 18L2 6C2 5.65 2.09 5.3 2.27 5C2.44 4.7 2.7 4.44 3 4.27C3.3 4.09 3.65 4 4 4ZM10 4L10 8M2 8L22 8M6 4L6 8" },
+            { "dossier", "M20 20C20.35 20 20.7 19.91 21 19.73C21.3 19.56 21.56 19.3 21.73 19C21.91 18.7 22 18.35 22 18L22 8C22 7.65 21.91 7.3 21.73 7C21.56 6.7 21.3 6.44 21 6.27C20.7 6.09 20.35 6 20 6L12.1 6C11.77 6 11.44 5.92 11.14 5.77C10.85 5.61 10.59 5.38 10.41 5.1L9.6 3.9C9.42 3.62 9.17 3.4 8.88 3.24C8.59 3.08 8.26 3 7.93 3L4 3C3.65 3 3.3 3.09 3 3.27C2.7 3.44 2.44 3.7 2.27 4C2.09 4.3 2 4.65 2 5L2 18C2 18.35 2.09 18.7 2.27 19C2.44 19.3 2.7 19.56 3 19.73C3.3 19.91 3.65 20 4 20Z" },
+            { "ouvert", "M6 14L7.5 11.1C7.61 10.88 7.75 10.69 7.93 10.53C8.11 10.36 8.31 10.23 8.54 10.14C8.76 10.05 9 10.01 9.24 10L20 10C20.31 10 20.61 10.07 20.88 10.2C21.16 10.34 21.4 10.53 21.58 10.77C21.77 11.02 21.9 11.3 21.96 11.6C22.02 11.89 22.02 12.2 21.94 12.5L20.4 18.5C20.33 18.79 20.19 19.05 20 19.28C19.81 19.51 19.57 19.69 19.31 19.81C19.04 19.94 18.75 20 18.45 20L4 20C3.65 20 3.3 19.91 3 19.73C2.7 19.56 2.44 19.3 2.27 19C2.09 18.7 2 18.35 2 18L2 5C2 4.65 2.09 4.3 2.27 4C2.44 3.7 2.7 3.44 3 3.27C3.3 3.09 3.65 3 4 3L7.9 3C8.23 3 8.56 3.08 8.86 3.23C9.15 3.39 9.41 3.62 9.59 3.9L10.4 5.1C10.58 5.38 10.83 5.6 11.12 5.76C11.41 5.92 11.74 6 12.07 6L18 6C18.35 6 18.7 6.09 19 6.27C19.3 6.44 19.56 6.7 19.73 7C19.91 7.3 20 7.65 20 8L20 10" },
+            { "deposer", "M12 3L12 15M17 8L12 3L7 8M21 15L21 19C21 19.35 20.91 19.7 20.73 20C20.56 20.3 20.3 20.56 20 20.73C19.7 20.91 19.35 21 19 21L5 21C4.65 21 4.3 20.91 4 20.73C3.7 20.56 3.44 20.3 3.27 20C3.09 19.7 3 19.35 3 19L3 15" },
+            { "fimage", "M6 22C5.65 22 5.3 21.91 5 21.73C4.7 21.56 4.44 21.3 4.27 21C4.09 20.7 4 20.35 4 20L4 4C4 3.65 4.09 3.3 4.27 3C4.44 2.7 4.7 2.44 5 2.27C5.3 2.09 5.65 2 6 2L14 2C14.32 2 14.63 2.06 14.92 2.18C15.21 2.3 15.48 2.48 15.7 2.71L19.29 6.29C19.52 6.52 19.7 6.78 19.82 7.08C19.94 7.37 20 7.68 20 8L20 20C20 20.35 19.91 20.7 19.73 21C19.56 21.3 19.3 21.56 19 21.73C18.7 21.91 18.35 22 18 22ZM14 2L14 7C14 7.18 14.05 7.35 14.13 7.5C14.22 7.65 14.35 7.78 14.5 7.87C14.65 7.95 14.82 8 15 8L20 8M12 12C12 12.35 11.91 12.7 11.73 13C11.56 13.3 11.3 13.56 11 13.73C10.7 13.91 10.35 14 10 14C9.65 14 9.3 13.91 9 13.73C8.7 13.56 8.44 13.3 8.27 13C8.09 12.7 8 12.35 8 12C8 11.65 8.09 11.3 8.27 11C8.44 10.7 8.7 10.44 9 10.27C9.3 10.09 9.65 10 10 10C10.35 10 10.7 10.09 11 10.27C11.3 10.44 11.56 10.7 11.73 11C11.91 11.3 12 11.65 12 12ZM20 17L18.7 15.7C18.4 15.4 18.03 15.19 17.62 15.08C17.22 14.97 16.78 14.97 16.38 15.08C15.97 15.19 15.6 15.4 15.3 15.7L9 22" },
+            { "ftableau", "M6 22C5.65 22 5.3 21.91 5 21.73C4.7 21.56 4.44 21.3 4.27 21C4.09 20.7 4 20.35 4 20L4 4C4 3.65 4.09 3.3 4.27 3C4.44 2.7 4.7 2.44 5 2.27C5.3 2.09 5.65 2 6 2L14 2C14.32 2 14.63 2.06 14.92 2.18C15.21 2.3 15.48 2.48 15.7 2.71L19.29 6.29C19.52 6.52 19.7 6.78 19.82 7.08C19.94 7.37 20 7.68 20 8L20 20C20 20.35 19.91 20.7 19.73 21C19.56 21.3 19.3 21.56 19 21.73C18.7 21.91 18.35 22 18 22ZM14 2L14 7C14 7.18 14.05 7.35 14.13 7.5C14.22 7.65 14.35 7.78 14.5 7.87C14.65 7.95 14.82 8 15 8L20 8M8 13L10 13M14 13L16 13M8 17L10 17M14 17L16 17" },
+            { "disque", "M10 16L10.01 16M2.21 11.58C2.07 11.86 2 12.16 2 12.47L2 18C2 18.35 2.09 18.7 2.27 19C2.44 19.3 2.7 19.56 3 19.73C3.3 19.91 3.65 20 4 20L20 20C20.35 20 20.7 19.91 21 19.73C21.3 19.56 21.56 19.3 21.73 19C21.91 18.7 22 18.35 22 18L22 12.47C22 12.16 21.93 11.86 21.79 11.58L18.55 5.11C18.44 4.89 18.29 4.69 18.11 4.52C17.92 4.36 17.71 4.22 17.48 4.14C17.25 4.05 17.01 4 16.76 4L7.24 4C6.99 4 6.75 4.05 6.52 4.14C6.29 4.22 6.08 4.36 5.89 4.52C5.71 4.69 5.56 4.89 5.45 5.11ZM21.95 12.01L2.05 12.01M6 16L6.01 16" },
+            { "usb", "M11 7C11 7.18 10.95 7.35 10.87 7.5C10.78 7.65 10.65 7.78 10.5 7.87C10.35 7.95 10.18 8 10 8C9.82 8 9.65 7.95 9.5 7.87C9.35 7.78 9.22 7.65 9.13 7.5C9.05 7.35 9 7.18 9 7C9 6.82 9.05 6.65 9.13 6.5C9.22 6.35 9.35 6.22 9.5 6.13C9.65 6.05 9.82 6 10 6C10.18 6 10.35 6.05 10.5 6.13C10.65 6.22 10.78 6.35 10.87 6.5C10.95 6.65 11 6.82 11 7ZM5 20C5 20.18 4.95 20.35 4.87 20.5C4.78 20.65 4.65 20.78 4.5 20.87C4.35 20.95 4.18 21 4 21C3.82 21 3.65 20.95 3.5 20.87C3.35 20.78 3.22 20.65 3.13 20.5C3.05 20.35 3 20.18 3 20C3 19.82 3.05 19.65 3.13 19.5C3.22 19.35 3.35 19.22 3.5 19.13C3.65 19.05 3.82 19 4 19C4.18 19 4.35 19.05 4.5 19.13C4.65 19.22 4.78 19.35 4.87 19.5C4.95 19.65 5 19.82 5 20ZM4.7 19.3L19 5M21 3L18 4L20 6ZM9.26 7.68L5 12L7 17M10 14L15 16L18.5 12.5M18 12L19 11L20 12L19 13Z" },
+            { "vitesse", "M12 14L16 10M3.34 19C2.56 17.65 2.11 16.14 2.02 14.58C1.93 13.03 2.2 11.47 2.82 10.04C3.43 8.61 4.38 7.34 5.57 6.34C6.77 5.34 8.18 4.63 9.69 4.27C11.21 3.91 12.79 3.91 14.31 4.27C15.82 4.63 17.23 5.34 18.43 6.34C19.62 7.34 20.57 8.61 21.18 10.04C21.8 11.47 22.07 13.03 21.98 14.58C21.89 16.14 21.44 17.65 20.66 19" },
+            { "corbeille", "M10 11L10 17M14 11L14 17M19 6L19 20C19 20.35 18.91 20.7 18.73 21C18.56 21.3 18.3 21.56 18 21.73C17.7 21.91 17.35 22 17 22L7 22C6.65 22 6.3 21.91 6 21.73C5.7 21.56 5.44 21.3 5.27 21C5.09 20.7 5 20.35 5 20L5 6M3 6L21 6M8 6L8 4C8 3.65 8.09 3.3 8.27 3C8.44 2.7 8.7 2.44 9 2.27C9.3 2.09 9.65 2 10 2L14 2C14.35 2 14.7 2.09 15 2.27C15.3 2.44 15.56 2.7 15.73 3C15.91 3.3 16 3.65 16 4L16 6" },
+            { "oeil", "M2.06 12.35C2.02 12.24 2 12.12 2 12C2 11.88 2.02 11.76 2.06 11.65C2.71 10.08 3.72 8.69 5.01 7.58C6.3 6.48 7.84 5.7 9.49 5.3C11.14 4.9 12.86 4.9 14.51 5.3C16.16 5.7 17.7 6.48 18.99 7.58C20.28 8.69 21.29 10.08 21.94 11.65C21.98 11.76 22 11.88 22 12C22 12.12 21.98 12.24 21.94 12.35C21.29 13.92 20.28 15.31 18.99 16.42C17.7 17.52 16.16 18.3 14.51 18.7C12.86 19.1 11.14 19.1 9.49 18.7C7.84 18.3 6.3 17.52 5.01 16.42C3.72 15.31 2.71 13.92 2.06 12.35M15 12C15 12.53 14.86 13.04 14.6 13.5C14.33 13.96 13.96 14.33 13.5 14.6C13.04 14.86 12.53 15 12 15C11.47 15 10.96 14.86 10.5 14.6C10.04 14.33 9.67 13.96 9.4 13.5C9.14 13.04 9 12.53 9 12C9 11.47 9.14 10.96 9.4 10.5C9.67 10.04 10.04 9.67 10.5 9.4C10.96 9.14 11.47 9 12 9C12.53 9 13.04 9.14 13.5 9.4C13.96 9.67 14.33 10.04 14.6 10.5C14.86 10.96 15 11.47 15 12Z" },
+            { "soleil", "M16 12C16 12.7 15.82 13.39 15.46 14C15.11 14.61 14.61 15.11 14 15.46C13.39 15.82 12.7 16 12 16C11.3 16 10.61 15.82 10 15.46C9.39 15.11 8.89 14.61 8.54 14C8.18 13.39 8 12.7 8 12C8 11.3 8.18 10.61 8.54 10C8.89 9.39 9.39 8.89 10 8.54C10.61 8.18 11.3 8 12 8C12.7 8 13.39 8.18 14 8.54C14.61 8.89 15.11 9.39 15.46 10C15.82 10.61 16 11.3 16 12ZM12 2L12 4M12 20L12 22M4.93 4.93L6.34 6.34M17.66 17.66L19.07 19.07M2 12L4 12M20 12L22 12M6.34 17.66L4.93 19.07M19.07 4.93L17.66 6.34" },
+            { "lune", "M20.98 12.49C20.9 14.03 20.42 15.52 19.6 16.82C18.77 18.13 17.62 19.2 16.26 19.93C14.9 20.66 13.38 21.03 11.84 21C10.29 20.97 8.78 20.55 7.45 19.77C6.12 18.99 5.01 17.88 4.23 16.55C3.45 15.22 3.03 13.71 3 12.16C2.97 10.62 3.34 9.1 4.07 7.74C4.8 6.38 5.87 5.23 7.17 4.4C8.48 3.58 9.97 3.1 11.51 3.01C11.92 2.99 12.13 3.47 11.91 3.82C11.44 4.58 11.14 5.44 11.04 6.33C10.94 7.23 11.04 8.13 11.34 8.98C11.64 9.83 12.12 10.6 12.76 11.24C13.4 11.88 14.17 12.36 15.02 12.66C15.86 12.96 16.77 13.06 17.66 12.96C18.56 12.86 19.42 12.56 20.18 12.09C20.53 11.87 21.01 12.08 20.98 12.49" },
+            { "aide", "M22 12C22 13.76 21.54 15.48 20.66 17C19.78 18.52 18.52 19.78 17 20.66C15.48 21.54 13.76 22 12 22C10.24 22 8.52 21.54 7 20.66C5.48 19.78 4.22 18.52 3.34 17C2.46 15.48 2 13.76 2 12C2 10.24 2.46 8.52 3.34 7C4.22 5.48 5.48 4.22 7 3.34C8.52 2.46 10.24 2 12 2C13.76 2 15.48 2.46 17 3.34C18.52 4.22 19.78 5.48 20.66 7C21.54 8.52 22 10.24 22 12ZM9.09 9C9.25 8.56 9.5 8.16 9.84 7.83C10.18 7.51 10.59 7.27 11.04 7.13C11.49 6.99 11.96 6.96 12.43 7.04C12.89 7.12 13.33 7.31 13.71 7.58C14.08 7.86 14.39 8.23 14.6 8.65C14.81 9.07 14.92 9.53 14.92 10C14.92 12 11.92 13 11.92 13M12 17L12.01 17" },
+            { "reunir", "M15 2L11 2C10.65 2 10.3 2.09 10 2.27C9.7 2.44 9.44 2.7 9.27 3C9.09 3.3 9 3.65 9 4L9 15C9 15.35 9.09 15.7 9.27 16C9.44 16.3 9.7 16.56 10 16.73C10.3 16.91 10.65 17 11 17L19 17C19.35 17 19.7 16.91 20 16.73C20.3 16.56 20.56 16.3 20.73 16C20.91 15.7 21 15.35 21 15L21 8M16.71 2.71C16.48 2.48 16.22 2.3 15.92 2.18C15.63 2.06 15.32 2 15 2L15 7C15 7.18 15.05 7.35 15.13 7.5C15.22 7.65 15.35 7.78 15.5 7.87C15.65 7.95 15.82 8 16 8L21 8C21 7.68 20.94 7.37 20.82 7.08C20.7 6.78 20.52 6.52 20.29 6.29ZM5 7C4.65 7 4.3 7.09 4 7.27C3.7 7.44 3.44 7.7 3.27 8C3.09 8.3 3 8.65 3 9L3 20C3 20.35 3.09 20.7 3.27 21C3.44 21.3 3.7 21.56 4 21.73C4.3 21.91 4.65 22 5 22L13 22C13.35 22 13.7 21.91 14 21.73C14.3 21.56 14.56 21.3 14.73 21" },
+            { "film", "M5 3L19 3C19.35 3 19.7 3.09 20 3.27C20.3 3.44 20.56 3.7 20.73 4C20.91 4.3 21 4.65 21 5L21 19C21 19.35 20.91 19.7 20.73 20C20.56 20.3 20.3 20.56 20 20.73C19.7 20.91 19.35 21 19 21L5 21C4.65 21 4.3 20.91 4 20.73C3.7 20.56 3.44 20.3 3.27 20C3.09 19.7 3 19.35 3 19L3 5C3 4.65 3.09 4.3 3.27 4C3.44 3.7 3.7 3.44 4 3.27C4.3 3.09 4.65 3 5 3ZM7 3L7 21M3 7.5L7 7.5M3 12L21 12M3 16.5L7 16.5M17 3L17 21M17 7.5L21 7.5M17 16.5L21 16.5" },
+            { "musique", "M9 18L9 5L21 3L21 16M9 18C9 18.53 8.86 19.04 8.6 19.5C8.33 19.96 7.96 20.33 7.5 20.6C7.04 20.86 6.53 21 6 21C5.47 21 4.96 20.86 4.5 20.6C4.04 20.33 3.67 19.96 3.4 19.5C3.14 19.04 3 18.53 3 18C3 17.47 3.14 16.96 3.4 16.5C3.67 16.04 4.04 15.67 4.5 15.4C4.96 15.14 5.47 15 6 15C6.53 15 7.04 15.14 7.5 15.4C7.96 15.67 8.33 16.04 8.6 16.5C8.86 16.96 9 17.47 9 18ZM21 16C21 16.53 20.86 17.04 20.6 17.5C20.33 17.96 19.96 18.33 19.5 18.6C19.04 18.86 18.53 19 18 19C17.47 19 16.96 18.86 16.5 18.6C16.04 18.33 15.67 17.96 15.4 17.5C15.14 17.04 15 16.53 15 16C15 15.47 15.14 14.96 15.4 14.5C15.67 14.04 16.04 13.67 16.5 13.4C16.96 13.14 17.47 13 18 13C18.53 13 19.04 13.14 19.5 13.4C19.96 13.67 20.33 14.04 20.6 14.5C20.86 14.96 21 15.47 21 16Z" },
+            { "archive", "M13.66 22L18 22C18.35 22 18.7 21.91 19 21.73C19.3 21.56 19.56 21.3 19.73 21C19.91 20.7 20 20.35 20 20L20 8C20 7.68 19.94 7.37 19.82 7.08C19.7 6.78 19.52 6.52 19.29 6.29L15.71 2.71C15.48 2.48 15.22 2.3 14.92 2.18C14.63 2.06 14.32 2 14 2L6 2C5.65 2 5.3 2.09 5 2.27C4.7 2.44 4.44 2.7 4.27 3C4.09 3.3 4 3.65 4 4L4 15.5M14 2L14 7C14 7.18 14.05 7.35 14.13 7.5C14.22 7.65 14.35 7.78 14.5 7.87C14.65 7.95 14.82 8 15 8L20 8M8 12L8 11M8 18L8 16M8 7L8 6M10 20C10 20.35 9.91 20.7 9.73 21C9.56 21.3 9.3 21.56 9 21.73C8.7 21.91 8.35 22 8 22C7.65 22 7.3 21.91 7 21.73C6.7 21.56 6.44 21.3 6.27 21C6.09 20.7 6 20.35 6 20C6 19.65 6.09 19.3 6.27 19C6.44 18.7 6.7 18.44 7 18.27C7.3 18.09 7.65 18 8 18C8.35 18 8.7 18.09 9 18.27C9.3 18.44 9.56 18.7 9.73 19C9.91 19.3 10 19.65 10 20Z" },
+            { "fichier", "M6 22C5.65 22 5.3 21.91 5 21.73C4.7 21.56 4.44 21.3 4.27 21C4.09 20.7 4 20.35 4 20L4 4C4 3.65 4.09 3.3 4.27 3C4.44 2.7 4.7 2.44 5 2.27C5.3 2.09 5.65 2 6 2L14 2C14.32 2 14.63 2.06 14.92 2.18C15.21 2.3 15.48 2.48 15.7 2.71L19.29 6.29C19.52 6.52 19.7 6.78 19.82 7.08C19.94 7.37 20 7.68 20 8L20 20C20 20.35 19.91 20.7 19.73 21C19.56 21.3 19.3 21.56 19 21.73C18.7 21.91 18.35 22 18 22ZM14 2L14 7C14 7.18 14.05 7.35 14.13 7.5C14.22 7.65 14.35 7.78 14.5 7.87C14.65 7.95 14.82 8 15 8L20 8" },
+            { "presentation", "M2 3L22 3M21 3L21 14C21 14.35 20.91 14.7 20.73 15C20.56 15.3 20.3 15.56 20 15.73C19.7 15.91 19.35 16 19 16L5 16C4.65 16 4.3 15.91 4 15.73C3.7 15.56 3.44 15.3 3.27 15C3.09 14.7 3 14.35 3 14L3 3M7 21L12 16L17 21" },
+            { "bas", "M6 9L12 15L18 9" },
+            { "haut", "M5 12L12 5L19 12M12 19L12 5" },
+            { "descend", "M12 5L12 19M19 12L12 19L5 12" },
+            { "retour", "M3 12C3 13.58 3.42 15.13 4.21 16.5C5 17.87 6.13 19 7.5 19.79C8.87 20.58 10.42 21 12 21C13.58 21 15.13 20.58 16.5 19.79C17.87 19 19 17.87 19.79 16.5C20.58 15.13 21 13.58 21 12C21 10.42 20.58 8.87 19.79 7.5C19 6.13 17.87 5 16.5 4.21C15.13 3.42 13.58 3 12 3C10.75 3 9.52 3.25 8.36 3.72C7.21 4.19 6.16 4.87 5.26 5.74L3 8M3 3L3 8L8 8M12 7L12 12L16 14" },
+            { "x", "M18 6L6 18M6 6L18 18" },
+            { "ok", "M20 6L9 17L4 12" },
+            { "sortir", "M15 3L21 3L21 9M10 14L21 3M18 13L18 19C18 19.35 17.91 19.7 17.73 20C17.56 20.3 17.3 20.56 17 20.73C16.7 20.91 16.35 21 16 21L5 21C4.65 21 4.3 20.91 4 20.73C3.7 20.56 3.44 20.3 3.27 20C3.09 19.7 3 19.35 3 19L3 8C3 7.65 3.09 7.3 3.27 7C3.44 6.7 3.7 6.44 4 6.27C4.3 6.09 4.65 6 5 6L11 6" },
+            { "puce", "M12 20L12 22M12 2L12 4M17 20L17 22M17 2L17 4M2 12L4 12M2 17L4 17M2 7L4 7M20 12L22 12M20 17L22 17M20 7L22 7M7 20L7 22M7 2L7 4M6 4L18 4C18.35 4 18.7 4.09 19 4.27C19.3 4.44 19.56 4.7 19.73 5C19.91 5.3 20 5.65 20 6L20 18C20 18.35 19.91 18.7 19.73 19C19.56 19.3 19.3 19.56 19 19.73C18.7 19.91 18.35 20 18 20L6 20C5.65 20 5.3 19.91 5 19.73C4.7 19.56 4.44 19.3 4.27 19C4.09 18.7 4 18.35 4 18L4 6C4 5.65 4.09 5.3 4.27 5C4.44 4.7 4.7 4.44 5 4.27C5.3 4.09 5.65 4 6 4ZM9 8L15 8C15.18 8 15.35 8.05 15.5 8.13C15.65 8.22 15.78 8.35 15.87 8.5C15.95 8.65 16 8.82 16 9L16 15C16 15.18 15.95 15.35 15.87 15.5C15.78 15.65 15.65 15.78 15.5 15.87C15.35 15.95 15.18 16 15 16L9 16C8.82 16 8.65 15.95 8.5 15.87C8.35 15.78 8.22 15.65 8.13 15.5C8.05 15.35 8 15.18 8 15L8 9C8 8.82 8.05 8.65 8.13 8.5C8.22 8.35 8.35 8.22 8.5 8.13C8.65 8.05 8.82 8 9 8Z" },
+            { "plus", "M5 12L19 12M12 5L12 19" },
+            { "recommencer", "M3 12C3 13.58 3.42 15.13 4.21 16.5C5 17.87 6.13 19 7.5 19.79C8.87 20.58 10.42 21 12 21C13.58 21 15.13 20.58 16.5 19.79C17.87 19 19 17.87 19.79 16.5C20.58 15.13 21 13.58 21 12C21 10.42 20.58 8.87 19.79 7.5C19 6.13 17.87 5 16.5 4.21C15.13 3.42 13.58 3 12 3C10.75 3 9.52 3.25 8.36 3.72C7.21 4.19 6.16 4.87 5.26 5.74L3 8M3 3L3 8L8 8" },
+            { "eclair", "M4 14C3.85 14 3.7 13.97 3.56 13.9C3.43 13.84 3.31 13.74 3.21 13.62C3.12 13.5 3.05 13.37 3.02 13.22C2.99 13.07 2.99 12.92 3.02 12.77C3.06 12.62 3.12 12.49 3.22 12.37L13.12 2.17C13.17 2.11 13.23 2.07 13.3 2.04C13.37 2.01 13.44 1.99 13.52 2C13.59 2 13.67 2.02 13.73 2.06C13.8 2.09 13.86 2.14 13.9 2.2C13.95 2.26 13.98 2.33 13.99 2.41C14 2.48 14 2.56 13.98 2.63L12.06 8.65C12 8.8 11.98 8.96 12 9.13C12.02 9.29 12.08 9.44 12.18 9.57C12.27 9.7 12.39 9.81 12.54 9.89C12.68 9.96 12.84 10 13 10L20 10C20.15 10 20.3 10.03 20.44 10.1C20.57 10.16 20.69 10.26 20.79 10.38C20.88 10.5 20.95 10.63 20.98 10.78C21.01 10.93 21.01 11.08 20.98 11.23C20.94 11.38 20.88 11.51 20.78 11.63L10.88 21.83C10.83 21.89 10.77 21.93 10.7 21.96C10.63 21.99 10.56 22.01 10.48 22C10.41 22 10.33 21.98 10.27 21.94C10.2 21.91 10.14 21.86 10.1 21.8C10.05 21.74 10.02 21.67 10.01 21.59C10 21.52 10 21.44 10.02 21.37L11.94 15.35C12 15.2 12.02 15.04 12 14.87C11.98 14.71 11.92 14.56 11.82 14.43C11.73 14.3 11.61 14.19 11.46 14.11C11.32 14.04 11.16 14 11 14Z" } };
+        static readonly Dictionary<string, System.Drawing.Drawing2D.GraphicsPath> prets = new Dictionary<string, System.Drawing.Drawing2D.GraphicsPath>();
+        public static bool Existe(string n) { return n != null && traits.ContainsKey(n); }
+
+        static System.Drawing.Drawing2D.GraphicsPath Trace(string n)
+        {
+            System.Drawing.Drawing2D.GraphicsPath p; if (prets.TryGetValue(n, out p)) return p; p = new System.Drawing.Drawing2D.GraphicsPath(); PointF ici = PointF.Empty, depart = ici;
+            foreach (Match m in Regex.Matches(traits[n], "([MLCZ])([^MLCZ]*)"))
+            {
+                float[] v = m.Groups[2].Value.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(x => float.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+                switch (m.Groups[1].Value)
+                {
+                    case "M": p.StartFigure(); ici = depart = new PointF(v[0], v[1]); break;
+                    case "L": PointF a = new PointF(v[0], v[1]); if (a == ici) a.X += 0.01f; p.AddLine(ici, a); ici = a; break;
+                    case "C": p.AddBezier(ici, new PointF(v[0], v[1]), new PointF(v[2], v[3]), new PointF(v[4], v[5])); ici = new PointF(v[4], v[5]); break;
+                    default: p.CloseFigure(); ici = depart; break;
+                }
+            }
+            return prets[n] = p;
+        }
+
+        public static void Dessiner(Graphics g, string n, float x, float y, float cote, Color c, float trait)
+        {
+            if (!Existe(n)) return; System.Drawing.Drawing2D.GraphicsState avant = g.Save(); g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; g.TranslateTransform(x, y); g.ScaleTransform(cote / 24f, cote / 24f);
+            using (Pen p = new Pen(c, trait)) { p.StartCap = p.EndCap = System.Drawing.Drawing2D.LineCap.Round; p.LineJoin = System.Drawing.Drawing2D.LineJoin.Round; g.DrawPath(p, Trace(n)); } g.Restore(avant);
+        }
+        public static void Dessiner(Graphics g, string n, Rectangle r, float cote, Color c) { Dessiner(g, n, r.X + (r.Width - cote) / 2f, r.Y + (r.Height - cote) / 2f, cote, c, 2f); }
+
+        public static string De(string chemin, bool dossier)
+        {
+            if (dossier) return "dossier"; string e = Path.GetExtension(chemin).ToLowerInvariant();
+            if (Regex.IsMatch(e, "^\\.(jpe?g|png|gif|bmp|heic|heif|webp|tiff?|avif|svg)$")) return "fimage"; if (Regex.IsMatch(e, "^\\.(mp4|avi|mkv|mov|wmv|m4v|webm|mpe?g|3gp|ts)$")) return "film"; if (Regex.IsMatch(e, "^\\.(mp3|wav|flac|m4a|ogg|wma|aac)$")) return "musique";
+            if (Regex.IsMatch(e, "^\\.(xlsx?|xlsm|ods|csv)$")) return "ftableau"; if (Regex.IsMatch(e, "^\\.(pptx?|pptm|ppsx|odp)$")) return "presentation"; if (Regex.IsMatch(e, "^\\.(zip|rar|7z|iso|gz|tar)$")) return "archive"; if (Regex.IsMatch(e, "^\\.(pdf|docx?|docm|odt|rtf|txt|md|html?)$")) return "pdf"; return "fichier";
+        }
+    }
+
+    // ================================================================ Visuel : mode jour, mode nuit, éléments arrondis
+
+    public static class Theme
+    {
+        public static bool Nuit { get; private set; }
+        static Color C(int rvb) { return Color.FromArgb(255, rvb >> 16 & 255, rvb >> 8 & 255, rvb & 255); }
+        public static void Garder(bool nuit) { Reglages.Set("visuel.nuit", nuit ? "oui" : "non"); Appliquer(nuit); }
+        public static void Appliquer() { Appliquer(Reglages.Get("visuel.nuit") == "oui"); }
+        public static void Appliquer(bool n)
+        {
+            Nuit = n;
+            Ui.Fond = C(n ? 0x1E2A37 : 0xF7F1E6); Ui.Carte = C(n ? 0x273646 : 0xFFFFFF); Ui.Champ = C(n ? 0x18232F : 0xFFFFFF); Ui.Encre = C(n ? 0xEEF3F7 : 0x22343A); Ui.Gris = C(n ? 0xA5B6C4 : 0x586A70); Ui.Bord = C(n ? 0x44586B : 0xDACFB9); Ui.Filet = C(n ? 0x34475A : 0xECE6DA); Ui.Eteint = C(n ? 0x3A4856 : 0xDDD5C9);
+            Ui.Blanc = C(n ? 0x0D1A24 : 0xFFFFFF); Ui.Lagon = C(n ? 0x4FC3DC : 0x007A87); Ui.LagonClair = C(n ? 0x1F4654 : 0xE0F1F0); Ui.Soleil = C(n ? 0xF2B84B : 0xC27707); Ui.SoleilClair = C(n ? 0x4A3E24 : 0xFBEBCB); Ui.Corail = C(n ? 0xF0826A : 0xC9452D); Ui.CorailClair = C(n ? 0x4D3230 : 0xF9DFD8);
+            Ui.Attention = C(n ? 0xF2B84B : 0x8F5600); Ui.Surligne = C(n ? 0x6E5717 : 0xFFE28A); Ui.Menu = C(n ? 0x141E29 : 0x005F6B); Ui.MenuEncre = C(n ? 0xE8EEF3 : 0xEAF6F5); Ui.MenuGris = C(n ? 0x8FA3B3 : 0xA9D3D3); Ui.MenuVif = C(n ? 0x223140 : 0x0B7380);
+        }
+        public static Color Famille(int f) { return f == 2 ? Ui.Soleil : f == 3 ? Ui.Corail : Ui.Lagon; }
+        public static Color FamilleClaire(int f) { return f == 2 ? Ui.SoleilClair : f == 3 ? Ui.CorailClair : Ui.LagonClair; }
+        public static Color FamilleMenu(int f) { return Nuit ? (f == 0 ? Ui.MenuEncre : Famille(f)) : C(f == 1 ? 0x86DAD6 : f == 2 ? 0xF6C767 : f == 3 ? 0xF7A692 : 0xEAF6F5); }
+        public static Color FamilleTexte(int f) { return Nuit ? Famille(f) : C(f == 2 ? 0x7E4B00 : f == 3 ? 0x9E3220 : 0x005F6B); }
+        public static Color Melange(Color a, Color b, double p) { return Color.FromArgb((int)(a.R + (b.R - a.R) * p), (int)(a.G + (b.G - a.G) * p), (int)(a.B + (b.B - a.B) * p)); }
+
+        // Barre de titre et barres de défilement assorties. Sans effet sur un Windows trop ancien.
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int quoi, ref int v, int taille);
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr h, string a, string b);
+        public static void Titre(Form f) { if (!Natif.SousWindows || !f.IsHandleCreated) return; int v = Nuit ? 1 : 0; try { if (DwmSetWindowAttribute(f.Handle, 20, ref v, 4) != 0) DwmSetWindowAttribute(f.Handle, 19, ref v, 4); } catch (Exception) { } }
+        public static void Barres(Control c)
+        {
+            if (!Natif.SousWindows) return; Action poser = delegate { try { SetWindowTheme(c.Handle, Nuit ? "DarkMode_Explorer" : "Explorer", null); } catch (Exception) { } };
+            if (c.IsHandleCreated) poser(); c.HandleCreated += delegate { poser(); };
+        }
+    }
+
+    public static class Rond
+    {
+        public static System.Drawing.Drawing2D.GraphicsPath Trace(RectangleF r, float rayon)
+        {
+            System.Drawing.Drawing2D.GraphicsPath p = new System.Drawing.Drawing2D.GraphicsPath(); float d = Math.Min(rayon * 2, Math.Min(r.Width, r.Height)); if (d < 1) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90); p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90); p.CloseFigure(); return p;
+        }
+        public static void Remplir(Graphics g, Rectangle r, float rayon, Color fond, Color bord, float trait)
+        {
+            System.Drawing.Drawing2D.SmoothingMode m = g.SmoothingMode; g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; float t = trait / 2f;
+            System.Drawing.Drawing2D.PixelOffsetMode d = g.PixelOffsetMode; g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            using (System.Drawing.Drawing2D.GraphicsPath p = Trace(new RectangleF(r.X + t, r.Y + t, r.Width - trait, r.Height - trait), rayon))
+            { using (SolidBrush b = new SolidBrush(fond)) g.FillPath(b, p); if (trait > 0) using (Pen s = new Pen(bord, trait)) g.DrawPath(s, p); }
+            g.SmoothingMode = m; g.PixelOffsetMode = d;
+        }
+        public static Color Dessous(Control c) { for (Control p = c.Parent; p != null; p = p.Parent) if (p.BackColor.A == 255) return p.BackColor; return Ui.Fond; }
+    }
+
+    public class BoutonRond : Button
+    {
+        static readonly Dictionary<string, string> icones = new Dictionary<string, string> { { "Chercher", "recherche" }, { "Parcourir...", "ouvert" }, { "Ouvrir", "sortir" }, { "Envoyer à la Corbeille", "corbeille" }, { "Montrer dans son dossier", "ouvert" }, { "Comparer", "comparer" }, { "Sauvegarder maintenant", "sauver" }, { "Arrêter", "x" }, { "Alléger", "leger" }, { "Convertir en PDF", "pdf" }, { "Renommer", "renommer" }, { "Mesurer", "carte" }, { "Aperçu", "oeil" }, { "Comment ça marche ?", "aide" }, { "Copier le code", "doublons" }, { "Créer le PDF", "reunir" }, { "Récupérer un fichier...", "retour" }, { "Monter", "haut" }, { "Descendre", "descend" } };
+        bool survol; public string Icone;
+        public BoutonRond() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); FlatStyle = FlatStyle.Flat; }
+        protected override void OnTextChanged(EventArgs e) { string i; if (Icone == null && icones.TryGetValue(Text, out i)) Icone = i; base.OnTextChanged(e); }
+        protected override void OnMouseEnter(EventArgs e) { survol = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { survol = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+        public override Size GetPreferredSize(Size s) { Size t = TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine); return new Size(t.Width + Ui.P(22) + (Icone != null ? Ui.P(22) : 0), Math.Max(Ui.P(33), t.Height + Ui.P(14))); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics; g.Clear(Rond.Dessous(this)); bool simple = BackColor == Ui.Carte; Color f = BackColor, t = Enabled ? ForeColor : Theme.Melange(Ui.Gris, f, 0.35); if (survol && Enabled) f = Theme.Melange(f, simple ? Ui.Lagon : Theme.Nuit ? Color.White : Color.Black, simple ? 0.10 : 0.13);
+            bool vise = Focused && ShowFocusCues; Rond.Remplir(g, new Rectangle(0, 0, Width, Height), Ui.P(9), f, vise ? Ui.Encre : Ui.Bord, vise ? Ui.P(2) : simple ? 1 : 0);
+            int x = Ui.P(11); bool gauche = TextAlign == ContentAlignment.MiddleLeft; if (Icone != null) { int lt = TextRenderer.MeasureText(g, Text, Font, Size, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width; if (!gauche) x = Math.Max(Ui.P(8), (Width - lt - Ui.P(22)) / 2); Icones.Dessiner(g, Icone, x, (Height - Ui.P(17)) / 2f, Ui.P(17), t, 2f); }
+            Rectangle z = Icone != null ? new Rectangle(x + Ui.P(21), 0, Width - x - Ui.P(21), Height) : gauche ? new Rectangle(x, 0, Width - x, Height) : new Rectangle(0, 0, Width, Height);
+            TextRenderer.DrawText(g, Text, Font, z, t, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | (Icone != null || gauche ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter));
+        }
+    }
+
+    public class Coche : CheckBox
+    {
+        public Coche() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true); UseMnemonic = false; Cursor = Cursors.Hand; }
+        public override Size GetPreferredSize(Size s) { Size t = TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine); return new Size(t.Width + Ui.P(26), Math.Max(Ui.P(22), t.Height + Ui.P(2))); }
+        public static void Peindre(Graphics g, Rectangle r, bool oui, bool vise)
+        {
+            Rond.Remplir(g, r, Ui.P(4), oui ? Ui.Lagon : Ui.Champ, oui ? Ui.Lagon : vise ? Ui.Lagon : Theme.Melange(Ui.Gris, Ui.Champ, 0.25), 1.4f); if (oui) Icones.Dessiner(g, "ok", r.X + 1, r.Y + 1, r.Width - 2, Ui.Blanc, 3.2f);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Rond.Dessous(this)); int c = Ui.P(17); Peindre(e.Graphics, new Rectangle(0, (Height - c) / 2, c, c), Checked, Focused && ShowFocusCues);
+            TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(Ui.P(22), 0, Width - Ui.P(22), Height), Enabled ? Ui.Encre : Ui.Gris, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        }
+    }
+
+    public class Deroulante : ComboBox
+    {
+        public Deroulante() : this(false) { }
+        public Deroulante(bool saisie) { Margin = new Padding(0, 0, Ui.P(10), 0); FlatStyle = FlatStyle.Flat; BackColor = Ui.Champ; ForeColor = Ui.Encre; Font = new Font("Segoe UI", 10f); Theme.Barres(this); if (saisie) { DropDownStyle = ComboBoxStyle.DropDown; return; } DropDownStyle = ComboBoxStyle.DropDownList; DrawMode = DrawMode.OwnerDrawFixed; ItemHeight = Ui.P(26); Cursor = Cursors.Hand; SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); }
+        protected override void OnSelectedIndexChanged(EventArgs e) { Invalidate(); base.OnSelectedIndexChanged(e); }
+        protected override void OnDropDownClosed(EventArgs e) { Invalidate(); base.OnDropDownClosed(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+        protected override void OnDrawItem(DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || (e.State & DrawItemState.ComboBoxEdit) != 0) { if (Natif.SousWindows) Invalidate(); return; } bool vif = (e.State & DrawItemState.Selected) != 0; using (SolidBrush b = new SolidBrush(vif ? Ui.LagonClair : Ui.Champ)) e.Graphics.FillRectangle(b, e.Bounds);
+            TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font, new Rectangle(e.Bounds.X + Ui.P(8), e.Bounds.Y, e.Bounds.Width - Ui.P(10), e.Bounds.Height), Ui.Encre, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics; g.Clear(Rond.Dessous(this)); Rond.Remplir(g, new Rectangle(0, 0, Width, Height), Ui.P(8), Enabled ? Ui.Champ : Ui.Fond, Focused ? Ui.Lagon : Ui.Bord, Focused ? 1.6f : 1f);
+            TextRenderer.DrawText(g, SelectedIndex < 0 ? "" : GetItemText(SelectedItem), Font, new Rectangle(Ui.P(9), 0, Width - Ui.P(34), Height), Enabled ? Ui.Encre : Ui.Gris, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            Icones.Dessiner(g, "bas", Width - Ui.P(25), (Height - Ui.P(16)) / 2f, Ui.P(16), Ui.Gris, 2.2f);
+        }
+    }
+
+    // Une case de saisie dans un cadre arrondi.
+    public class Cadre : Panel
+    {
+        public readonly Control Dedans; public string Icone;
+        public Cadre(TextBoxBase t, int hauteur)
+        {
+            Dedans = t; SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); Margin = t.Margin; Size = new Size(t.Width, hauteur); BackColor = Ui.Champ; Cursor = Cursors.IBeam;
+            t.BorderStyle = BorderStyle.None; t.BackColor = Ui.Champ; t.ForeColor = Ui.Encre; t.Margin = new Padding(0); Controls.Add(t); t.GotFocus += delegate { Invalidate(); }; t.LostFocus += delegate { Invalidate(); }; t.EnabledChanged += delegate { Invalidate(); }; Click += delegate { t.Focus(); };
+        }
+        protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); int g = Icone == null ? Ui.P(9) : Ui.P(44); Dedans.SetBounds(g, (Height - Dedans.Height) / 2, Math.Max(10, Width - g - Ui.P(9)), Dedans.Height); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Rond.Dessous(this)); bool f = Dedans.Focused; Rond.Remplir(e.Graphics, new Rectangle(0, 0, Width, Height), Ui.P(Icone == null ? 8 : 13), Ui.Champ, f || Icone != null ? Ui.Lagon : Ui.Bord, f || Icone != null ? 1.8f : 1f);
+            if (Icone != null) Icones.Dessiner(e.Graphics, Icone, Ui.P(14), (Height - Ui.P(21)) / 2f, Ui.P(21), Ui.Lagon, 2.2f);
+        }
+    }
+
+    // Des choix côte à côte : filtres d'une liste, onglets.
+    public class Puces : Control
+    {
+        public readonly string[] Noms, Icone; public readonly int[] Compte; int index, survol = -1; readonly List<Rectangle> places = new List<Rectangle>(); public event Action Choix;
+        public Puces(string[] noms, string[] icones)
+        {
+            Noms = noms; Icone = icones; Compte = noms.Select(x => -1).ToArray(); SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true); Font = new Font("Segoe UI", 9.5f); Cursor = Cursors.Hand; TabStop = true; Margin = new Padding(0, 0, Ui.P(8), Ui.P(4)); Mesurer();
+        }
+        public int SelectedIndex { get { return index; } set { if (index == value) return; index = value; Mesurer(); if (Choix != null) Choix(); } }
+        string Texte(int i) { return Noms[i] + (Compte[i] < 0 ? "" : " (" + Compte[i].ToString("N0", Format.Fr) + ")"); }
+        public void Compter(params int[] n) { for (int i = 0; i < Compte.Length; i++) Compte[i] = i < n.Length ? n[i] : -1; Mesurer(); }
+        void Mesurer() { places.Clear(); int x = 0; for (int i = 0; i < Noms.Length; i++) { int l = TextRenderer.MeasureText(Texte(i), Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width + Ui.P(18) + (Icone == null ? 0 : Ui.P(19)); places.Add(new Rectangle(x, 0, l, Ui.P(29))); x += l + Ui.P(5); } Size = new Size(Math.Max(1, x - Ui.P(5)), Ui.P(29)); if (Parent != null) Parent.PerformLayout(); Invalidate(); }
+        int Sous(Point p) { return places.FindIndex(r => r.Contains(p)); }
+        protected override void OnMouseMove(MouseEventArgs e) { int s = Sous(e.Location); if (s != survol) { survol = s; Invalidate(); } base.OnMouseMove(e); }
+        protected override void OnMouseLeave(EventArgs e) { survol = -1; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseClick(MouseEventArgs e) { int s = Sous(e.Location); if (s >= 0) { Focus(); SelectedIndex = s; } base.OnMouseClick(e); }
+        protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || base.IsInputKey(k); }
+        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Left && index > 0) SelectedIndex = index - 1; if (e.KeyCode == Keys.Right && index < Noms.Length - 1) SelectedIndex = index + 1; base.OnKeyDown(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Rond.Dessous(this)); for (int i = 0; i < places.Count; i++)
+            {
+                bool vif = i == index; Rectangle r = places[i]; Color f = vif ? Ui.Lagon : i == survol ? Ui.LagonClair : Ui.Carte, t = !Enabled ? Ui.Gris : vif ? Ui.Blanc : Compte[i] == 0 ? Ui.Gris : Ui.Encre; Rond.Remplir(e.Graphics, r, r.Height / 2f, f, vif ? (Focused && ShowFocusCues ? Ui.Encre : Ui.Lagon) : Ui.Bord, vif && Focused && ShowFocusCues ? 2 : 1);
+                int x = r.X + Ui.P(10); if (Icone != null) { Icones.Dessiner(e.Graphics, Icone[i], x, r.Y + (r.Height - Ui.P(15)) / 2f, Ui.P(15), t, 2f); x += Ui.P(19); } TextRenderer.DrawText(e.Graphics, Texte(i), Font, new Rectangle(x, r.Y, r.Right - x, r.Height), t, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            }
+        }
+    }
+
+    public class CarteRonde : Panel
+    {
+        public CarteRonde() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); BackColor = Ui.Carte; }
+        protected override void OnPaint(PaintEventArgs e) { e.Graphics.Clear(Rond.Dessous(this)); Rond.Remplir(e.Graphics, new Rectangle(0, 0, Width, Height), Ui.P(14), BackColor, BackColor, 0); }
+    }
+
+    public class Jauge : Control
+    {
+        readonly System.Windows.Forms.Timer t = new System.Windows.Forms.Timer(); int v, pas; bool va;
+        public Jauge() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); t.Interval = 40; t.Tick += delegate { pas += 3; Invalidate(); }; }
+        public int Value { get { return v; } set { v = value; Invalidate(); } }
+        public ProgressBarStyle Style { get { return va ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous; } set { va = value == ProgressBarStyle.Marquee; t.Enabled = va && Visible; Invalidate(); } }
+        protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); t.Enabled = va && Visible; }
+        protected override void Dispose(bool b) { if (b) t.Dispose(); base.Dispose(b); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Rond.Dessous(this)); Rond.Remplir(e.Graphics, new Rectangle(0, 0, Width, Height), Height / 2f, Ui.LagonClair, Ui.LagonClair, 0); int l = va ? Width / 4 : Width * v / 100; if (l < Height) return;
+            int x = va ? pas * Ui.P(4) % (Width + l) - l : 0, d = Math.Min(Width, x + l); x = Math.Max(0, x); if (d - x > 2) Rond.Remplir(e.Graphics, new Rectangle(x, 0, d - x, Height), Height / 2f, Ui.Lagon, Ui.Lagon, 0);
+        }
+    }
+
+    // Titre d'une page, avec sa pastille de couleur.
+    public class EnTete : Panel
+    {
+        readonly Fiche f; readonly string nom; readonly Button aide;
+        public EnTete(string n, Fiche fiche, Button b)
+        {
+            f = fiche; nom = n; aide = b; SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); BackColor = Ui.Fond; Height = Ui.P(46); Margin = new Padding(0, 0, 0, Ui.P(8)); Dock = DockStyle.Fill; if (b != null) Controls.Add(b);
+        }
+        protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); if (aide == null) return; Size s = aide.GetPreferredSize(Size.Empty); aide.SetBounds(Width - s.Width, (Height - s.Height) / 2, s.Width, s.Height); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Ui.Fond); int c = Ui.P(42), x = 0; if (f.Icone != null && f.Numero != Numeros.Accueil) { Rectangle r = new Rectangle(0, (Height - c) / 2, c, c); Rond.Remplir(e.Graphics, r, Ui.P(12), Theme.Famille(f.Famille), Color.Empty, 0); Icones.Dessiner(e.Graphics, f.Icone, r, Ui.P(24), Ui.Blanc); x = c + Ui.P(12); }
+            using (Font p = new Font("Segoe UI", 17f, FontStyle.Bold)) TextRenderer.DrawText(e.Graphics, nom, p, new Rectangle(x, 0, Width - x - (aide == null ? 0 : aide.Width), Height), Ui.Encre, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    // Ce qui remplace le grand vide : les étapes à suivre, ou une phrase.
+    public class PanneauVide : Control
+    {
+        public string[] Etapes; public string Icone, Depot; public int Famille; public Label Mesure;
+        public PanneauVide() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); BackColor = Ui.Carte; }
+        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics; g.Clear(Ui.Carte); Color c = Theme.Famille(Famille); TextFormatFlags m = TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
+            if (Etapes == null || Etapes.Length == 0)
+            {
+                int l = Math.Min(Width - Ui.P(40), Ui.P(760)); using (Font f = new Font("Segoe UI", 11f)) { int h = TextRenderer.MeasureText(g, Ui.Lie(Text), f, new Size(l, 10000), m).Height, i = Icone == null || Height < h + Ui.P(120) ? 0 : Ui.P(54); int y = Math.Max(0, (Height - h - (i > 0 ? i + Ui.P(18) : 0)) / 2); if (i > 0) { Icones.Dessiner(g, Icone, (Width - i) / 2f, y, i, Theme.Melange(c, Ui.Carte, 0.45), 1.5f); y += i + Ui.P(18); } TextRenderer.DrawText(g, Ui.Lie(Text), f, new Rectangle((Width - l) / 2, y, l, h + Ui.P(10)), Ui.Gris, m); }
+                return;
+            }
+            int n = Etapes.Length, ecart = Ui.P(16), lc = Math.Min(Ui.P(250), (Width - Ui.P(30) - (n - 1) * ecart) / n), hc = Math.Min(Ui.P(168), Height - Ui.P(Depot == null ? 20 : 76)); int x = (Width - n * lc - (n - 1) * ecart) / 2, haut = Math.Max(Ui.P(8), (Height - hc - (Depot == null ? 0 : Ui.P(58))) / 2); if (hc < Ui.P(60)) return;
+            using (Font num = new Font("Segoe UI", 15f, FontStyle.Bold)) using (Font f = new Font("Segoe UI", 10.5f)) for (int i = 0; i < n; i++, x += lc + ecart)
+            {
+                Rectangle r = new Rectangle(x, haut, lc, hc); Rond.Remplir(g, r, Ui.P(16), Theme.FamilleClaire(Famille), Color.Empty, 0); int p = Ui.P(40); Rectangle q = new Rectangle(x + (lc - p) / 2, haut + Ui.P(16), p, p); Rond.Remplir(g, q, p / 2f, c, Color.Empty, 0);
+                TextRenderer.DrawText(g, (i + 1).ToString(), num, q, Ui.Blanc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding); TextRenderer.DrawText(g, Ui.Lie(Etapes[i]), f, new Rectangle(x + Ui.P(12), haut + Ui.P(68), lc - Ui.P(24), hc - Ui.P(72)), Ui.Encre, m);
+            }
+            if (Depot != null) using (Font f = new Font("Segoe UI", 10.5f)) { int l = TextRenderer.MeasureText(Depot, f).Width, y = haut + hc + Ui.P(22); Icones.Dessiner(g, "deposer", (Width - l) / 2f - Ui.P(28), y + Ui.P(1), Ui.P(20), Ui.Gris, 2f); TextRenderer.DrawText(g, Depot, f, new Rectangle((Width - l) / 2, y, l + Ui.P(10), Ui.P(26)), Ui.Gris, TextFormatFlags.Left | TextFormatFlags.NoPrefix); }
+        }
+    }
+
+    // Une fenêtre du programme qui s'ouvre par-dessus, aux couleurs du mode choisi.
+    public class Dialogue : Form
+    {
+        public Dialogue(string titre, int l, int h)
+        {
+            Text = titre; Font = new Font("Segoe UI", 10f); BackColor = Ui.Fond; ForeColor = Ui.Encre; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = ShowInTaskbar = false; StartPosition = FormStartPosition.CenterParent; ClientSize = new Size(Ui.P(l), Ui.P(h));
+        }
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.Titre(this); }
+    }
+
+    // ================================================================ Ce que l'on sait de chaque outil : icône, famille, étapes, aide, mots pour le retrouver
+
+    public class Fiche { public int Numero, Famille; public string Menu, Resume, Icone, Depot, Mots = ""; public string[] Etapes, Conseils = new string[0]; }
+
+    public static class Catalogue
+    {
+        const string Glisser = "Vous pouvez aussi déposer vos fichiers ici.", GlisserDossier = "Vous pouvez aussi déposer un dossier ici.";
+        static readonly Dictionary<string, Fiche> fiches = new Dictionary<string, Fiche> {
+            { "PageRecherche", new Fiche { Numero = 0, Famille = 1, Menu = "Recherche", Resume = "Un nom de fichier, un mot", Icone = "recherche", Depot = GlisserDossier, Mots = "chercher trouver retrouver fichier mot texte document perdu nom video photo",
+                Etapes = new[] { "Tapez un nom de fichier ou un mot écrit dans un document.", "Choisissez où chercher, puis cliquez sur « Chercher ».", "Cliquez sur un résultat pour voir son aperçu, double-cliquez pour l'ouvrir." },
+                Conseils = new[] { "Les accents et les majuscules ne comptent pas.", "Mettez des guillemets pour une expression exacte : \"triangle rectangle\".", "Les boutons sous la recherche gardent seulement les images, les documents ou les vidéos.", "Pour un nom de fichier, cochez « seulement les noms » : c'est très rapide." } } },
+            { "PageVersions", new Fiche { Numero = 1, Famille = 1, Menu = "Deux versions", Resume = "Ce qui a changé dans un document", Icone = "versions", Depot = "Vous pouvez aussi déposer les deux documents ici.", Mots = "comparer versions document difference changement modifie texte",
+                Etapes = new[] { "Choisissez l'ancienne version du document.", "Choisissez la nouvelle version.", "Cliquez sur « Comparer » : l'ajouté est en vert, le supprimé en rouge barré." }, Conseils = new[] { "Word, PDF, LibreOffice et texte peuvent être comparés entre eux.", "Seul le texte est comparé, pas les images ni la mise en page." } } },
+            { "PagePdf", new Fiche { Numero = 2, Famille = 1, Menu = "Conversion en PDF", Resume = "Tout un dossier d'un seul coup", Icone = "pdf", Depot = "Vous pouvez aussi déposer vos documents ou un dossier ici.", Mots = "convertir conversion transformer pdf word powerpoint excel odt",
+                Etapes = new[] { "Choisissez le dossier qui contient vos documents.", "Cliquez sur « Lister les documents » et gardez ceux qui vous intéressent.", "Cliquez sur « Convertir en PDF ». Les originaux ne changent pas." }, Conseils = new[] { "Il faut LibreOffice (gratuit) ou Microsoft Office sur ce PC.", "Pour n'avoir qu'un seul PDF à la fin, allez dans « Réunir en un PDF »." } } },
+            { "PageReunir", new Fiche { Numero = 19, Famille = 1, Menu = "Réunir en un PDF", Resume = "Plusieurs documents, un seul fichier", Icone = "reunir", Depot = "Vous pouvez aussi déposer vos fichiers ici.", Mots = "reunir fusionner assembler joindre regrouper pdf photos scan dossier plusieurs un seul",
+                Etapes = new[] { "Ajoutez vos PDF, vos photos et vos documents.", "Mettez-les dans l'ordre avec « Monter » et « Descendre ».", "Cliquez sur « Créer le PDF » et choisissez son nom." }, Conseils = new[] { "Une photo devient une page A4, tournée dans le bon sens.", "Word, PowerPoint et LibreOffice sont d'abord convertis : il faut LibreOffice ou Microsoft Office.", "Vos fichiers de départ ne changent pas." } } },
+            { "PageEditeur", new Fiche { Numero = 3, Famille = 1, Menu = "Éditeur PDF", Resume = "Modifier, annoter, signer", Icone = "stylo", Mots = "pdf modifier signer signature editer annoter ecrire page editeur formulaire" } },
+            { "PageAlleger", new Fiche { Numero = 15, Famille = 1, Menu = "Alléger un fichier", Resume = "Trop lourd pour un mail", Icone = "leger", Depot = Glisser, Mots = "alleger lourd gros mail reduire compresser taille poids piece jointe photo pdf word powerpoint",
+                Etapes = new[] { "Choisissez le fichier trop lourd, ou tout un dossier.", "Choisissez le résultat voulu : le plus léger ou la belle qualité.", "Cliquez sur « Alléger ». La copie se met à côté de l'original." }, Conseils = new[] { "L'original n'est jamais modifié.", "La plupart des messageries refusent plus de 20 ou 25 Mo.", "Un document signé ou protégé est laissé tel quel." } } },
+            { "PageDoublons", new Fiche { Numero = 4, Famille = 2, Menu = "Doublons, gros fichiers", Resume = "Libérer de la place", Icone = "doublons", Depot = GlisserDossier, Mots = "doublon double copie identique gros fichier place plein disque espace liberer",
+                Etapes = new[] { "Choisissez où chercher, puis cliquez sur « Chercher ».", "Choisissez quelle copie garder, ou décidez fichier par fichier.", "Envoyez le reste à la Corbeille. Rien n'est définitif." }, Conseils = new[] { "Deux doublons ont exactement le même contenu, même si leur nom est différent.", "Une copie de chaque fichier est toujours gardée.", "La place est vraiment libérée quand vous videz la Corbeille." } } },
+            { "PageRessemblance", new Fiche { Numero = 16, Famille = 2, Menu = "Photos ressemblantes", Resume = "Rafales, photos ratées", Icone = "photos", Depot = GlisserDossier, Mots = "photo image rafale floue ratee semblable ressemblante identique trier",
+                Etapes = new[] { "Choisissez le dossier de photos, puis « Chercher ».", "Cliquez sur les photos à jeter. La plus nette est signalée.", "Envoyez-les à la Corbeille." }, Conseils = new[] { "Un double-clic ouvre la photo en grand.", "« Tout cocher sauf la plus nette » va vite, mais jetez un coup d'œil avant d'envoyer." } } },
+            { "PageCarte", new Fiche { Numero = 5, Famille = 2, Menu = "Carte du disque", Resume = "Les dossiers les plus lourds", Icone = "carte", Depot = GlisserDossier, Mots = "disque plein place espace dossier lourd taille carte prend",
+                Etapes = new[] { "Choisissez un disque ou un dossier.", "Cliquez sur « Mesurer ».", "Double-cliquez sur un dossier pour voir ce qu'il contient." }, Conseils = new[] { "Rien n'est modifié ici.", "Ne supprimez pas ce qui se trouve dans Windows ou Program Files." } } },
+            { "PageRenommer", new Fiche { Numero = 6, Famille = 2, Menu = "Renommeur", Resume = "Plusieurs fichiers d'un coup", Icone = "renommer", Depot = Glisser, Mots = "renommer nom numeroter remplacer plusieurs fichiers",
+                Etapes = new[] { "Ajoutez les fichiers ou tout un dossier.", "Dites ce qui doit changer. Le nouveau nom s'affiche tout de suite.", "Cliquez sur « Renommer ». Vous pourrez annuler." }, Conseils = new[] { "Un double-clic sur un nouveau nom permet de le taper vous-même.", "« Annuler le dernier renommage » marche tant que le programme reste ouvert." } } },
+            { "PageRegrouper", new Fiche { Numero = 7, Famille = 2, Menu = "Regrouper par mot", Resume = "Un dossier par mot commun", Icone = "mots", Depot = GlisserDossier, Mots = "regrouper ranger mot commun dossier rassembler classer",
+                Etapes = new[] { "Choisissez le dossier à ranger.", "Cliquez sur « Chercher les mots communs » et choisissez un mot.", "Cliquez en bas à droite : le dossier est créé et les fichiers y vont." }, Conseils = new[] { "Les sous-dossiers sont compris.", "« Mots exclus... » permet d'écarter les mots sans intérêt.", "Vous pouvez choisir un dossier d'arrivée qui existe déjà." } } },
+            { "PagePhotos", new Fiche { Numero = 8, Famille = 2, Menu = "Trieur de photos", Resume = "Par année et par mois", Icone = "photo", Depot = GlisserDossier, Mots = "photo ranger trier date annee mois video album",
+                Etapes = new[] { "Choisissez le dossier de photos à trier.", "Cliquez sur « Préparer le rangement » et regardez l'aperçu.", "Cliquez sur « Ranger ce qui est coché ». Vous pourrez annuler." }, Conseils = new[] { "La date vient de l'appareil photo quand elle existe.", "Rien ne bouge avant votre accord." } } },
+            { "PageComparer", new Fiche { Numero = 9, Famille = 2, Menu = "Comparateur", Resume = "PC et clé USB côte à côte", Icone = "comparer", Depot = "Vous pouvez aussi déposer les deux dossiers ici.", Mots = "comparer dossier cle usb synchroniser difference pc copier",
+                Etapes = new[] { "Choisissez les deux dossiers, par exemple le PC et la clé.", "Cliquez sur « Comparer ».", "Cochez ce qui manque d'un côté, puis copiez." }, Conseils = new[] { "Aucun fichier n'est jamais supprimé.", "Une version remplacée est mise de côté dans un dossier." } } },
+            { "PageSauvegarde", new Fiche { Numero = 10, Famille = 2, Menu = "Sauvegarde", Resume = "Vos dossiers importants sur un disque", Icone = "sauver", Mots = "sauvegarder sauvegarde copie disque externe abri recuperer restaurer perdu rappel",
+                Etapes = new[] { "Branchez un disque externe et choisissez-le en haut.", "Vérifiez la liste des dossiers à protéger.", "Cliquez sur « Sauvegarder maintenant »." }, Conseils = new[] { "Seuls les fichiers nouveaux ou modifiés sont copiés.", "« Récupérer un fichier... » remet un fichier perdu à sa place.", "Le rappel ne sert que si vous le réglez, et après une première sauvegarde." }, Depot = GlisserDossier } },
+            { "PageBilan", new Fiche { Numero = 11, Famille = 3, Menu = "Bilan du PC", Resume = "Place, santé, démarrage, pilotes", Icone = "bilan", Mots = "lent lenteur bilan sante disque memoire demarrage pilote driver mise a jour carte graphique ram",
+                Etapes = new[] { "Le bilan se lance tout seul.", "Regardez les lignes orange et rouges.", "Cliquez sur le bouton au bout de la ligne pour corriger." }, Conseils = new[] { "Le bilan regarde sans rien changer.", "Pour les pilotes, le programme ouvre la page officielle du fabricant. Ne prenez jamais un pilote ailleurs." } } },
+            { "PageDepannage", new Fiche { Numero = 17, Famille = 3, Menu = "Dépannage", Resume = "Imprimante, internet, son", Icone = "cle", Mots = "depannage panne bloque reparer probleme marche pas" } },
+            { "PageWifi", new Fiche { Numero = 18, Famille = 3, Menu = "Code Wi-Fi", Resume = "Pour un invité", Icone = "wifi", Mots = "wifi wi-fi code mot de passe invite reseau box qr" } },
+            { "PageNettoyage", new Fiche { Numero = 12, Famille = 3, Menu = "Nettoyage", Resume = "Effacer les traces", Icone = "propre", Mots = "nettoyer effacer trace historique confidentialite" } },
+            { "PageMiseAJour", new Fiche { Numero = 13, Famille = 0, Menu = "Chercher une mise à jour", Resume = "Version du " + Edition.Date, Icone = "maj", Mots = "mise a jour version nouveau programme" } },
+            { "PageAccueil", new Fiche { Numero = 14, Famille = 0, Menu = "Accueil", Resume = "Que voulez-vous faire ?", Icone = "accueil" } } };
+
+        public static Fiche De(Type t) { Fiche f; return fiches.TryGetValue(t.Name, out f) ? f : new Fiche { Numero = -1 }; }
+        public static Fiche Numero(int n) { return fiches.Values.First(f => f.Numero == n); }
+        public static int Combien { get { return fiches.Count; } }
+
+        public static void Expliquer(Control w, string nom, Fiche f)
+        {
+            if (Ui.SansQuestion) { Ui.Dits.Add(nom + " : " + string.Join(" ", f.Etapes)); return; }
+            using (Dialogue d = new Dialogue(nom, 620, 400))
+            {
+                int y = Ui.P(18); List<KeyValuePair<Rectangle, string>> ronds = new List<KeyValuePair<Rectangle, string>>(); Action<string, bool, int> ligne = delegate(string t, bool etape, int n)
+                {
+                    t = Ui.Lie(t); int x = Ui.P(etape ? 68 : 44); Label l = new Label { Text = t, UseMnemonic = false, AutoSize = false, Font = new Font("Segoe UI", etape ? 11f : 10f), ForeColor = etape ? Ui.Encre : Ui.Gris, BackColor = Ui.Fond }; int lg = d.ClientSize.Width - x - Ui.P(24); int h = TextRenderer.MeasureText(t, l.Font, new Size(lg, 1000), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + Ui.P(4);
+                    if (etape) h = Math.Max(h, Ui.P(34)); l.TextAlign = etape ? ContentAlignment.MiddleLeft : ContentAlignment.TopLeft; l.SetBounds(x, y, lg, h); d.Controls.Add(l); ronds.Add(new KeyValuePair<Rectangle, string>(new Rectangle(Ui.P(22), etape ? y + (h - Ui.P(34)) / 2 : y, Ui.P(etape ? 34 : 18), Ui.P(etape ? 34 : 18)), etape ? n.ToString() : "")); y += h + Ui.P(etape ? 14 : 8);
+                };
+                for (int i = 0; i < f.Etapes.Length; i++) ligne(f.Etapes[i], true, i + 1); y += Ui.P(8); foreach (string c in f.Conseils) ligne(c, false, 0);
+                d.Paint += delegate(object s, PaintEventArgs e) { foreach (KeyValuePair<Rectangle, string> r in ronds) if (r.Value.Length > 0) { Rond.Remplir(e.Graphics, r.Key, r.Key.Width / 2f, Theme.Famille(f.Famille), Color.Empty, 0); using (Font p = new Font("Segoe UI", 12f, FontStyle.Bold)) TextRenderer.DrawText(e.Graphics, r.Value, p, r.Key, Ui.Blanc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding); } else Icones.Dessiner(e.Graphics, "ok", r.Key.X, r.Key.Y + Ui.P(1), r.Key.Width, Theme.Famille(f.Famille), 2.4f); };
+                Button b = Ui.Principal("Compris", delegate { d.Close(); }); Size z = b.GetPreferredSize(Size.Empty); y += Ui.P(10); b.AutoSize = false; b.SetBounds(d.ClientSize.Width - z.Width - Ui.P(24), y, z.Width, z.Height); d.Controls.Add(b); d.AcceptButton = d.CancelButton = b; d.ClientSize = new Size(d.ClientSize.Width, y + z.Height + Ui.P(18)); d.ShowDialog(w);
+            }
+        }
+
+        // Mots tapés sur l'accueil : quels outils ou quels problèmes cela évoque-t-il ?
+        static string Simple(string t) { StringBuilder b = new StringBuilder(); foreach (char c in t.ToLowerInvariant().Normalize(NormalizationForm.FormD)) if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark) b.Append(char.IsLetterOrDigit(c) ? c : ' '); return b.ToString(); }
+        static readonly HashSet<string> creux = new HashSet<string>("je j ai le la les un une des de du d l mon ma mes ne n pas plus et ou a au aux en qui que sur dans pour par trop est sont veux voudrais comment marche".Split(' '));
+        public static List<Choisie> Chercher(string texte, int combien)
+        {
+            string[] m = Simple(texte).Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Where(x => !creux.Contains(x) || x.Length > 4).ToArray(); if (m.Length == 0) return new List<Choisie>();
+            Dictionary<Choisie, int> notes = new Dictionary<Choisie, int>(); IEnumerable<Choisie> tous = PageAccueil.Phrases.SelectMany(x => x).Concat(fiches.Values.Where(f => f.Numero != Numeros.Accueil && f.Numero != Numeros.Depannage).Select(f => new Choisie { Phrase = f.Menu + " : " + f.Resume.Substring(0, 1).ToLower() + f.Resume.Substring(1), Page = f.Numero, Outil = true }));
+            foreach (Choisie c in tous)
+            {
+                string[] p = Simple(c.Phrase).Split(' '), k = Simple((c.Mots ?? "") + " " + Numero(c.Page).Mots).Split(' '); int n = 0, touches = 0;
+                foreach (string x in m) { string r = x.Length > 4 ? x.TrimEnd('s', 'e', 'r') : x; int v = p.Any(y => y == x) ? 6 : p.Any(y => y.StartsWith(r, StringComparison.Ordinal)) ? 5 : (c.Mots != null && Simple(c.Mots).Split(' ').Any(y => y.StartsWith(r, StringComparison.Ordinal))) ? 5 : k.Any(y => y.StartsWith(r, StringComparison.Ordinal)) ? 3 : 0; if (v > 0) touches++; n += v; }
+                if (touches * 2 >= m.Length && n > 0) notes[c] = n * 10 + (c.Outil ? 0 : 2);
+            }
+            return notes.OrderByDescending(x => x.Value).Select(x => x.Key).GroupBy(x => x.Page + "/" + x.Cas).Select(g => g.First()).Take(combien).ToList();
+        }
+    }
 
     // ================================================================ Lecture du texte d'un PDF
 
@@ -2233,8 +2708,8 @@ namespace MesOutilsPC
         public override string Nom { get { return "Recherche"; } }
         public override string Resume { get { return "Retrouver un mot dans les Word, PDF, PowerPoint..."; } }
         public readonly MoteurRecherche Moteur = new MoteurRecherche();
-        readonly TextBox mots = new TextBox(); public readonly CheckBox Noms = new CheckBox(); readonly ChoixLieu lieu; readonly DataGridView liste; readonly RichTextBox passages = new RichTextBox();
-        readonly SplitContainer partage = new SplitContainer();
+        readonly TextBox mots = new TextBox(); public readonly CheckBox Noms = new Coche(); readonly ChoixLieu lieu; public readonly DataGridView Liste;
+        public readonly Puces Types = new Puces(new[] { "Tout", "Documents", "Images", "Vidéos", "Musique", "Dossiers", "Autres" }, null); public readonly ComboBox Quand = new Deroulante();
         public ResultatRecherche Resultat; public readonly Button LireScans;
 
         public PageRecherche()
@@ -2244,20 +2719,15 @@ namespace MesOutilsPC
             mots.Width = Ui.P(330); mots.Margin = new Padding(0, Ui.P(4), Ui.P(10), 0);
             mots.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Lancer(); } };
             haut.Controls.Add(Ui.Ligne(Ui.Texte("Mots cherchés :"), mots, Ui.Texte("dans :"), lieu, Ui.Principal("Chercher", delegate { Lancer(); })));
-Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms.AutoSize = true; Noms.Margin = new Padding(0, Ui.P(2), 0, Ui.P(4)); Noms.CheckedChanged += delegate { Reglages.Set("recherche.noms", Noms.Checked ? "oui" : "non"); };
+            Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms.AutoSize = true; Noms.CheckedChanged += delegate { if (!discret) Reglages.Set("recherche.noms", Noms.Checked ? "oui" : "non"); };
             Noms.Margin = new Padding(0, Ui.P(6), Ui.P(14), Ui.P(4)); haut.Controls.Add(Ui.Ligne(Noms, Ui.Simple("Chercher ce nom dans tout le PC", delegate { if (Occupe) return; Noms.Checked = true; if (!lieu.Prendre(Lieux.ToutLePC)) { Ui.Dire(this, "Aucun disque n'a été trouvé."); return; } Lancer(); })));
-            etat.Text = "Les accents et les majuscules ne comptent pas. Mettez des guillemets pour une expression exacte, par exemple \"triangle rectangle\".";
+            Quand.Items.AddRange(new object[] { "toutes les dates", "7 derniers jours", "30 derniers jours", "cette année", "plus d'un an" }); Quand.SelectedIndex = 0; Quand.Width = Ui.P(170); Quand.SelectedIndexChanged += delegate { Filtrer(); }; Types.Choix += Filtrer; haut.Controls.Add(Ui.Ligne(Types, Quand));
+            etat.Text = "Les accents et les majuscules ne comptent pas. Guillemets pour une expression exacte : \"triangle rectangle\".";
 
-            liste = Ui.Grille(false, "", new Colonne("Nom", 45, 0, false), new Colonne("Dossier", 55, 0, false), new Colonne("Trouvé", 0, 110, true), new Colonne("Taille", 0, 80, true), new Colonne("Modifié le", 0, 110, true));
-            liste.SelectionChanged += delegate { Detail(); };
-            liste.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) Ui.OuvrirFichier(this, Choisi(), false); };
-            passages.Dock = DockStyle.Fill; passages.ReadOnly = true; passages.BorderStyle = BorderStyle.None; passages.BackColor = Color.White; passages.Font = new Font("Segoe UI", 10f); passages.DetectUrls = false;
-            passages.ScrollBars = RichTextBoxScrollBars.Vertical;
-            partage.Dock = DockStyle.Fill; partage.Orientation = Orientation.Horizontal; partage.BackColor = Ui.LagonClair; partage.SplitterWidth = Ui.P(5);
-            partage.Panel1.BackColor = Color.White; partage.Panel2.BackColor = Color.White; partage.Panel2.Padding = new Padding(Ui.P(8), Ui.P(8), 0, 0);
-            partage.Panel1.Controls.Add(liste); partage.Panel2.Controls.Add(passages);
-            zone.Controls.Add(partage);
-            Montrer(partage, false, "Tapez un ou plusieurs mots, puis cliquez sur « Chercher ».");
+            Liste = Ui.Grille(false, "", new Colonne("Nom", 100, 0, false), new Colonne("Trouvé", 0, 100, true), new Colonne("Taille", 0, 75, true), new Colonne("Modifié le", 0, 100, true)); Liste.RowTemplate.Height = Ui.P(48);
+            Liste.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) Ui.OuvrirFichier(this, Choisi(), false); };
+            Atout a = Enrichir(Liste, 0, true, delegate(object o) { return o is Trouvaille ? ((Trouvaille)o).Fichier.Chemin : null; }); a.Deux = true; a.Dessous = delegate(object o) { return ((Trouvaille)o).Fichier.Dossier; };
+            zone.Controls.Add(Liste); AvecVue(Voir, Liste); Montrer(Liste, false, "Tapez un ou plusieurs mots, puis cliquez sur « Chercher ».");
             LireScans = Ui.Bouton("Lire les PDF scannés", Ui.LagonClair, Ui.Encre, delegate { LancerScans(); }); LireScans.Visible = false; boutonsBas.Controls.Add(LireScans);
             boutonsBas.Controls.Add(Ui.Simple("Effacer la mémoire de recherche", delegate
             {
@@ -2270,10 +2740,14 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
 
         public void Dans(string dossier) { lieu.Ajouter(dossier); etat.Text = "Tapez ce que vous cherchez dans ce dossier."; mots.Focus(); }
         public override void Ouverture() { mots.Focus(); }
-        string Choisi() { Trouvaille t = Ui.Choisi(liste) as Trouvaille; return t == null ? null : t.Fichier.Chemin; }
-        protected override void Interrompu() { Montrer(partage, false, "Recherche arrêtée. Ce qui a déjà été lu est gardé pour la prochaine fois."); }
+        public override void Deposer(string[] f) { Dans(Dossier(f)); }
+        string Choisi() { Trouvaille t = Ui.Choisi(Liste) as Trouvaille; return t == null ? null : t.Fichier.Chemin; }
+        protected override void Interrompu() { Montrer(Liste, false, "Recherche arrêtée. Ce qui a déjà été lu est gardé pour la prochaine fois."); }
 
         public void Lancer(string demande, string dossier) { mots.Text = demande; if (dossier != null) lieu.Ajouter(dossier); Lancer(); }
+        // Depuis l'accueil : dans tout le PC, sur les noms.
+        public void Fouiller(string t) { if (Occupe) return; mots.Text = t; discret = true; Noms.Checked = true; discret = false; lieu.Prendre(Lieux.ToutLePC); Lancer(); }
+        bool discret;
         void Lancer()
         {
             string demande = mots.Text.Trim(); Lieu l = lieu.Lieu;
@@ -2281,7 +2755,7 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             if (MoteurRecherche.Termes(demande).Count == 0) { Ui.Dire(this, "Tapez d'abord le mot à chercher, dans la case en haut à gauche."); return; }
             bool noms = Noms.Checked;
             if (!noms && l.Dossiers.Any(Lieux.EstGoogleDrive)) { Ui.Dire(this, "Ce disque est Google Drive : tout devrait être téléchargé. Choisissez un dossier de l'ordinateur."); return; }
-            Montrer(partage, false, "Recherche en cours..."); total.Text = ""; LireScans.Visible = false; dernier = delegate { mots.Text = demande; Lancer(); };
+            Montrer(Liste, false, "Recherche en cours..."); total.Text = ""; LireScans.Visible = false; dernier = delegate { mots.Text = demande; Lancer(); };
             Travailler("Lecture des dossiers...", delegate(Suivi s) { ResultatRecherche x = Moteur.Chercher(demande, l.Dossiers, noms, s); x.Ou = l.Nom; return x; }, delegate(object o) { Afficher((ResultatRecherche)o); });
         }
 
@@ -2296,15 +2770,7 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
         void Afficher(ResultatRecherche r)
         {
             Resultat = r; LireScans.Visible = r.Scans.Count > 0; LireScans.Text = r.Scans.Count < 2 ? "Lire le PDF scanné" : "Lire les " + r.Scans.Count.ToString("N0", Format.Fr) + " PDF scannés";
-            liste.Rows.Clear();
-            liste.Rows.AddRange(r.Trouves.Take(1000).Select(t =>
-            {
-                DataGridViewRow l = Ui.Rang(liste, t, t.Fichier.Nom, t.Fichier.Dossier, t.Dossier ? "dossier" : t.Nombre == 0 ? "dans le nom" : t.Nombre.ToString("N0", Format.Fr) + " fois", t.Dossier ? "" : Format.Taille(t.Fichier.Taille), Format.Date(t.Fichier.Modifie));
-                l.Cells[1].Style.ForeColor = Ui.Gris; return l;
-            }).ToArray());
-            Montrer(partage, r.Trouves.Count > 0, "Rien trouvé dans « " + r.Ou + " »." + (r.Ou == Lieux.ToutLePC ? " Essayez un mot plus court." : "\n\nVérifiez l'endroit choisi en haut, à côté de « dans », ou cliquez sur « Chercher ce nom dans tout le PC »."));
-            if (r.Trouves.Count > 0) { try { partage.SplitterDistance = partage.Height * 55 / 100; } catch (Exception) { } liste.ClearSelection(); liste.Rows[0].Selected = true; }
-            total.Text = r.Trouves.Count == 0 ? "" : Format.Pluriel(r.Trouves.Count, "résultat", "résultats") + (r.Trouves.Count > 1000 ? ", les 1 000 premiers sont affichés" : "");
+            Remplir();
             StringBuilder b = new StringBuilder(Format.Pluriel(r.Regardes, "nom de fichier regardé", "noms de fichiers regardés") + " dans « " + Format.Court(r.Ou, 50) + " »" + (r.NomsSeulement ? "." : ", " + Format.Pluriel(r.Lus, "document lu", "documents lus") + "."));
             if (r.SansTexte > 0) b.Append(" ").Append(r.SansTexte.ToString("N0", Format.Fr)).Append(" sans texte (scans, images).");
             if (r.Proteges > 0) b.Append(" ").Append(Format.Pluriel(r.Proteges, "protégé", "protégés")).Append(" par mot de passe.");
@@ -2312,36 +2778,45 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             if (r.EnLigne > 0) b.Append(" ").Append(r.EnLigne.ToString("N0", Format.Fr)).Append(" seulement en ligne, non ").Append(r.EnLigne > 1 ? "lus." : "lu.");
             if (r.DossiersFermes > 0) b.Append(" ").Append(Format.Pluriel(r.DossiersFermes, "dossier fermé par Windows.", "dossiers fermés par Windows."));
             etat.Text = b.ToString();
-            Detail();
         }
 
-        void Detail()
+        // Filtres par type et par date : ils agissent sur les résultats déjà trouvés, sans rien relire.
+        static readonly Dictionary<string, int> genres = Genres(); static Dictionary<string, int> Genres()
         {
-            passages.Clear();
-            Trouvaille t = Ui.Choisi(liste) as Trouvaille;
-            if (t == null) return;
-            if (t.Passages.Count == 0) { passages.Text = t.Dossier ? "C'est un dossier. « Ouvrir » montre ce qu'il contient." : "Trouvé dans le nom du fichier."; return; }
-            foreach (Passage p in t.Passages)
-            {
-                if (p.Ou.Length > 0) { Ecrire(p.Ou + " : ", Ui.Lagon, FontStyle.Bold, Color.White); }
-                int i = 0;
-                foreach (int[] m in p.Marques)
-                {
-                    if (m[0] < i || m[0] + m[1] > p.Texte.Length) continue;
-                    Ecrire(p.Texte.Substring(i, m[0] - i), Ui.Encre, FontStyle.Regular, Color.White);
-                    Ecrire(p.Texte.Substring(m[0], m[1]), Ui.Encre, FontStyle.Bold, Color.FromArgb(255, 226, 138));
-                    i = m[0] + m[1];
-                }
-                Ecrire(p.Texte.Substring(i) + "\n\n", Ui.Encre, FontStyle.Regular, Color.White);
-            }
-            passages.SelectionStart = 0; passages.SelectionLength = 0; passages.ScrollToCaret();
+            Dictionary<string, int> g = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); string[] l = { "pdf doc docx docm dot dotx odt ott rtf txt md xls xlsx xlsm ods csv ppt pptx pptm pps ppsx odp pages numbers key epub htm html tex ggb one pub", "jpg jpeg png gif bmp webp heic heif tif tiff svg ico raw dng cr2 nef psd", "mp4 mkv avi mov wmv webm m4v mpg mpeg flv 3gp ts mts vob", "mp3 wav m4a flac ogg wma aac opus mid" };
+            for (int i = 0; i < l.Length; i++) foreach (string x in l[i].Split(' ')) g["." + x] = i + 1; return g;
         }
-        void Ecrire(string t, Color c, FontStyle st, Color fond)
+        public static int Genre(Trouvaille t) { int g; return t.Dossier ? 5 : genres.TryGetValue(Path.GetExtension(t.Fichier.Nom), out g) ? g : 6; }
+        static bool Date(Trouvaille t, int q)
         {
-            if (t.Length == 0) return;
-            passages.SelectionStart = passages.TextLength; passages.SelectionLength = 0;
-            passages.SelectionColor = c; passages.SelectionFont = new Font(passages.Font, st); passages.SelectionBackColor = fond;
-            passages.AppendText(t);
+            DateTime d = t.Fichier.Modifie, j = DateTime.Today; return q <= 0 || (q == 1 ? d >= j.AddDays(-7) : q == 2 ? d >= j.AddDays(-30) : q == 3 ? d.Year == j.Year : d < j.AddYears(-1));
+        }
+        void Filtrer() { if (Resultat != null && !Occupe) Remplir(); }
+        void Remplir()
+        {
+            ResultatRecherche r = Resultat; List<Trouvaille> d = r.Trouves.Where(t => Date(t, Quand.SelectedIndex)).ToList(); int[] n = new int[7]; n[0] = d.Count; foreach (Trouvaille t in d) n[Genre(t)]++; Types.Compter(n);
+            List<Trouvaille> l = Types.SelectedIndex == 0 ? d : d.Where(t => Genre(t) == Types.SelectedIndex).ToList(); Liste.Rows.Clear();
+            Liste.Rows.AddRange(l.Take(1000).Select(t => Ui.Rang(Liste, t, t.Fichier.Nom, t.Dossier ? "dossier" : t.Nombre == 0 ? "dans le nom" : t.Nombre.ToString("N0", Format.Fr) + " fois", t.Dossier ? "" : Format.Taille(t.Fichier.Taille), Format.Date(t.Fichier.Modifie))).ToArray());
+            Montrer(Liste, l.Count > 0, r.Trouves.Count > 0 ? "Aucun résultat de ce type ou de cette date.\n\nCliquez sur « Tout » ou choisissez « toutes les dates »." : "Rien trouvé dans « " + r.Ou + " »." + (r.Ou == Lieux.ToutLePC ? " Essayez un mot plus court." : "\n\nVérifiez l'endroit choisi en haut, à côté de « dans », ou cliquez sur « Chercher ce nom dans tout le PC »."));
+            if (l.Count > 0) { Liste.ClearSelection(); Liste.Rows[0].Selected = true; }
+            total.Text = r.Trouves.Count == 0 ? "" : Format.Pluriel(l.Count, "résultat", "résultats") + (l.Count < r.Trouves.Count ? " sur " + r.Trouves.Count.ToString("N0", Format.Fr) : "") + (l.Count > 1000 ? ", les 1 000 premiers sont affichés" : "");
+        }
+
+        // À droite : les passages trouvés, sinon l'aperçu du fichier.
+        void Voir(object o)
+        {
+            Trouvaille t = o as Trouvaille; if (t == null) { Vue.Montrer(null); return; } if (t.Passages.Count == 0) { Vue.Montrer(t.Fichier.Chemin); return; }
+            Vue.Ecrire(t.Fichier.Chemin, Format.Taille(t.Fichier.Taille) + ", modifié le " + Format.Date(t.Fichier.Modifie), delegate(RichTextBox p) { p.Clear(); foreach (Passage x in t.Passages) Passages(p, x); });
+        }
+        static void Passages(RichTextBox z, Passage p)
+        {
+            Action<string, Color, FontStyle, Color> ecrire = delegate(string t, Color c, FontStyle st, Color fond) { if (t.Length == 0) return; z.SelectionStart = z.TextLength; z.SelectionLength = 0; z.SelectionColor = c; z.SelectionFont = new Font(z.Font, st); z.SelectionBackColor = fond; z.AppendText(t); };
+            if (p.Ou.Length > 0) ecrire(p.Ou + " : ", Ui.Lagon, FontStyle.Bold, Ui.Carte); int i = 0;
+            foreach (int[] m in p.Marques)
+            {
+                if (m[0] < i || m[0] + m[1] > p.Texte.Length) continue; ecrire(p.Texte.Substring(i, m[0] - i), Ui.Encre, FontStyle.Regular, Ui.Carte); ecrire(p.Texte.Substring(m[0], m[1]), Ui.Encre, FontStyle.Bold, Ui.Surligne); i = m[0] + m[1];
+            }
+            ecrire(p.Texte.Substring(i) + "\n\n", Ui.Encre, FontStyle.Regular, Ui.Carte);
         }
     }
     // ================================================================ PDF scannés : la reconnaissance de texte de Windows, sur ce PC seulement
@@ -2419,6 +2894,170 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             finally { memoire.Enregistrer(); }
             return b;
         }
+    }
+
+    // ================================================================ Listes : tri par colonne, clic droit, icônes, aperçu
+
+    public static class Tri
+    {
+        static readonly Regex taille = new Regex("^([\\d\\s\u00A0\u202F]+(?:,\\d+)?)\\s*(octets?|Ko|Mo|Go|To)$", RegexOptions.IgnoreCase), date = new Regex("^(\\d{2})/(\\d{2})/(\\d{4})(?: (?:à )?(\\d{1,2})[:h ]+(\\d{2}))?"), nombre = new Regex("^(-?[\\d\\s\u00A0\u202F]+(?:,\\d+)?)(?:\\D.*)?$");
+        public static bool EnCours;
+        static double N(string t) { double d; return double.TryParse(Regex.Replace(t, "[\\s\u00A0\u202F]", "").Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out d) ? d : 0; }
+        // Une valeur affichée redevient une vraie taille, une vraie date ou un vrai nombre.
+        public static double? Valeur(string t)
+        {
+            t = (t ?? "").Trim(); if (t.Length == 0) return null; Match m = taille.Match(t);
+            if (m.Success) { int p = Array.IndexOf(new[] { "ko", "mo", "go", "to" }, m.Groups[2].Value.ToLowerInvariant()) + 1; return N(m.Groups[1].Value) * Math.Pow(1024, p); }
+            m = date.Match(t); if (m.Success) return int.Parse(m.Groups[3].Value) * 1e8 + int.Parse(m.Groups[2].Value) * 1e6 + int.Parse(m.Groups[1].Value) * 1e4 + (m.Groups[4].Success ? int.Parse(m.Groups[4].Value) * 100 + int.Parse(m.Groups[5].Value) : 0);
+            m = nombre.Match(t); return m.Success ? N(m.Groups[1].Value) : (double?)null;
+        }
+        public static void Trier(DataGridView g, int col, bool croissant)
+        {
+            if (g.Rows.Count < 2 || g.Rows.Cast<DataGridViewRow>().Any(r => r.Tag is Titre)) return; object choisi = Ui.Choisi(g); List<DataGridViewRow> l = g.Rows.Cast<DataGridViewRow>().ToList(); bool texte = g.Columns[col].DefaultCellStyle.Alignment != DataGridViewContentAlignment.MiddleRight && !(g.Columns[col] is DataGridViewCheckBoxColumn);
+            List<KeyValuePair<double?, string>> v = l.Select(r => { string t = Convert.ToString(r.Cells[col].Value); return new KeyValuePair<double?, string>(texte ? null : r.Cells[col].Value is bool ? ((bool)r.Cells[col].Value ? 1 : 0) : Valeur(t), t); }).ToList(); int[] o = Enumerable.Range(0, l.Count).ToArray(); int s = croissant ? 1 : -1;
+            List<int> ordre = o.ToList(); ordre.Sort(delegate(int a, int b) { double? x = v[a].Key, y = v[b].Key; int c = x.HasValue && y.HasValue ? x.Value.CompareTo(y.Value) : x.HasValue ? 1 : y.HasValue ? -1 : Natif.Compare(v[a].Value, v[b].Value); return c != 0 ? c * s : a.CompareTo(b); });
+            EnCours = true; g.SuspendLayout(); g.Rows.Clear(); g.Rows.AddRange(ordre.Select(i => l[i]).ToArray()); g.ResumeLayout(); EnCours = false; g.ClearSelection(); foreach (DataGridViewRow r in g.Rows) if (choisi != null && r.Tag == choisi) { r.Selected = true; if (r.Index > 0) try { g.FirstDisplayedScrollingRowIndex = Math.Max(0, r.Index - 3); } catch (Exception) { } break; }
+        }
+    }
+
+    // Ce que l'on ajoute à une liste de fichiers.
+    public class Atout
+    {
+        public DataGridView G; public Func<object, string> Chemin; public int Nom = 1; public bool Deux; public Func<object, string> Dessous; int colonne = -1; bool croissant; ContextMenuStrip dernier;
+
+        public Atout(DataGridView g, Func<object, string> chemin, int colonneNom, bool tri, Action<string> autre)
+        {
+            G = g; Chemin = chemin; Nom = colonneNom; g.CellPainting += Peindre;
+            if (tri)
+            {
+                foreach (DataGridViewColumn c in g.Columns) c.SortMode = DataGridViewColumnSortMode.Programmatic;
+                g.RowsRemoved += delegate { if (g.Rows.Count == 0 && !Tri.EnCours && colonne >= 0) { colonne = -1; foreach (DataGridViewColumn c in g.Columns) c.HeaderCell.SortGlyphDirection = SortOrder.None; } };
+                g.ColumnHeaderMouseClick += delegate(object s, DataGridViewCellMouseEventArgs e)
+                {
+                    if (e.Button != MouseButtons.Left || e.ColumnIndex < 0) return; bool chiffre = g.Columns[e.ColumnIndex].DefaultCellStyle.Alignment == DataGridViewContentAlignment.MiddleRight || g.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn; croissant = e.ColumnIndex == colonne ? !croissant : !chiffre; colonne = e.ColumnIndex; Tri.Trier(g, colonne, croissant);
+                    foreach (DataGridViewColumn c in g.Columns) c.HeaderCell.SortGlyphDirection = c.Index == colonne ? (croissant ? SortOrder.Ascending : SortOrder.Descending) : SortOrder.None;
+                };
+            }
+            if (chemin == null) return;
+            g.CellMouseDown += delegate(object s, DataGridViewCellMouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Right || e.RowIndex < 0 || !g.Enabled) return; string p = Chemin(g.Rows[e.RowIndex].Tag); if (string.IsNullOrEmpty(p)) return; g.ClearSelection(); g.Rows[e.RowIndex].Selected = true;
+                if (dernier != null) dernier.Dispose(); ContextMenuStrip m = dernier = Menu(g, p, autre); m.Show(g, g.PointToClient(Cursor.Position));
+            };
+        }
+        public static ContextMenuStrip Menu(Control w, string p, Action<string> autre)
+        {
+            ContextMenuStrip m = new ContextMenuStrip { BackColor = Ui.Carte, ForeColor = Ui.Encre, Font = new Font("Segoe UI", 10f), ShowImageMargin = false, Renderer = new ToolStripProfessionalRenderer(new Teintes()) }; bool dossier = Directory.Exists(p);
+            Action<string, Action> met = delegate(string t, Action a) { ToolStripMenuItem i = new ToolStripMenuItem(t.Replace("&", "&&")) { ForeColor = Ui.Encre, Padding = new Padding(0, Ui.P(4), 0, Ui.P(4)) }; i.Click += delegate { a(); }; m.Items.Add(i); };
+            met(dossier ? "Ouvrir le dossier" : "Ouvrir", delegate { Ui.OuvrirFichier(w, p, false); }); met("Montrer dans son dossier", delegate { Ui.OuvrirFichier(w, p, true); }); m.Items.Add(new ToolStripSeparator());
+            met(dossier ? "Copier le dossier" : "Copier le fichier", delegate { try { System.Collections.Specialized.StringCollection c = new System.Collections.Specialized.StringCollection(); c.Add(p); Clipboard.SetFileDropList(c); } catch (Exception) { Ui.Dire(w, "Windows n'a pas voulu copier. Réessayez."); } }); met("Copier son emplacement", delegate { try { Clipboard.SetText(p); } catch (Exception) { Ui.Dire(w, "Windows n'a pas voulu copier. Réessayez."); } });
+            if (autre != null) { m.Items.Add(new ToolStripSeparator()); met("Que faire d'autre avec ?", delegate { autre(p); }); } return m;
+        }
+        sealed class Teintes : ProfessionalColorTable
+        {
+            public Teintes() { UseSystemColors = false; }
+            public override Color MenuItemSelected { get { return Ui.LagonClair; } } public override Color MenuItemBorder { get { return Ui.LagonClair; } } public override Color MenuBorder { get { return Ui.Bord; } } public override Color ToolStripDropDownBackground { get { return Ui.Carte; } } public override Color MenuItemSelectedGradientBegin { get { return Ui.LagonClair; } } public override Color MenuItemSelectedGradientEnd { get { return Ui.LagonClair; } }
+            public override Color ImageMarginGradientBegin { get { return Ui.Carte; } } public override Color ImageMarginGradientMiddle { get { return Ui.Carte; } } public override Color ImageMarginGradientEnd { get { return Ui.Carte; } } public override Color SeparatorDark { get { return Ui.Filet; } } public override Color SeparatorLight { get { return Ui.Carte; } }
+        }
+
+        void Peindre(object s, DataGridViewCellPaintingEventArgs e)
+        {
+            if (Chemin == null || e.RowIndex < 0 || e.ColumnIndex != Nom) return; object o = G.Rows[e.RowIndex].Tag; if (o is Titre) return; string p = Chemin(o); if (string.IsNullOrEmpty(p)) return; bool dossier = o is Trouvaille ? ((Trouvaille)o).Dossier : Path.GetExtension(p).Length == 0 && Directory.Exists(p); string i = Icones.De(p, dossier);
+            e.PaintBackground(e.CellBounds, true); Rectangle c = e.CellBounds; if (!Natif.SousWindows && G.Rows[e.RowIndex].Selected) using (SolidBrush b = new SolidBrush(Ui.LagonClair)) e.Graphics.FillRectangle(b, new Rectangle(c.X, c.Y, c.Width, c.Height - 1)); int t = Ui.P(Deux ? 25 : 19); Icones.Dessiner(e.Graphics, i, c.X + Ui.P(5), c.Y + (c.Height - t) / 2f, t, i == "dossier" || i == "fimage" || i == "film" || i == "musique" ? Ui.Soleil : Ui.Lagon, Deux ? 1.6f : 1.8f);
+            int x = c.X + t + Ui.P(13); TextFormatFlags f = TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine; Color encre = e.CellStyle.ForeColor.IsEmpty ? Ui.Encre : e.CellStyle.ForeColor;
+            if (!Deux) TextRenderer.DrawText(e.Graphics, Convert.ToString(e.Value), e.CellStyle.Font, new Rectangle(x, c.Y, c.Right - x, c.Height), encre, f | TextFormatFlags.VerticalCenter);
+            else { using (Font g = new Font(e.CellStyle.Font, FontStyle.Bold)) TextRenderer.DrawText(e.Graphics, Convert.ToString(e.Value), g, new Rectangle(x, c.Y + Ui.P(5), c.Right - x, Ui.P(20)), encre, f); using (Font g = new Font("Segoe UI", 8.5f)) TextRenderer.DrawText(e.Graphics, Dessous(o), g, new Rectangle(x, c.Y + Ui.P(25), c.Right - x, Ui.P(18)), Ui.Gris, TextFormatFlags.Left | TextFormatFlags.PathEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine); }
+            e.Handled = true;
+        }
+    }
+
+    // Un bouton au bout de chaque ligne qui en a besoin.
+    public class BoutonsListe
+    {
+        public BoutonsListe(DataGridView g, int colonne, Func<object, string> texte, Func<object, bool> vif, Action<object> clic)
+        {
+            int survol = -1; Func<int, string> t = delegate(int i) { return i < 0 || i >= g.Rows.Count || g.Rows[i].Tag is Titre ? null : texte(g.Rows[i].Tag); };
+            g.CellPainting += delegate(object s, DataGridViewCellPaintingEventArgs e)
+            {
+                string x = e.ColumnIndex == colonne ? t(e.RowIndex) : null; if (x == null) return; e.PaintBackground(e.CellBounds, true); bool fort = vif(g.Rows[e.RowIndex].Tag); Color f = fort ? Ui.Corail : Ui.Carte; if (survol == e.RowIndex) f = Theme.Melange(f, fort ? (Theme.Nuit ? Color.White : Color.Black) : Ui.Lagon, 0.13);
+                Rectangle r = new Rectangle(e.CellBounds.X + Ui.P(4), e.CellBounds.Y + Ui.P(3), e.CellBounds.Width - Ui.P(10), e.CellBounds.Height - Ui.P(7)); Rond.Remplir(e.Graphics, r, Ui.P(8), f, fort ? f : Ui.Bord, 1); using (Font p = new Font("Segoe UI", 9f, fort ? FontStyle.Bold : FontStyle.Regular)) TextRenderer.DrawText(e.Graphics, x, p, r, fort ? Ui.Blanc : Ui.Encre, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine); e.Handled = true;
+            };
+            g.CellMouseMove += delegate(object s, DataGridViewCellMouseEventArgs e) { int n = e.ColumnIndex == colonne && t(e.RowIndex) != null ? e.RowIndex : -1; if (n == survol) return; survol = n; g.Cursor = n >= 0 ? Cursors.Hand : Cursors.Default; g.InvalidateColumn(colonne); };
+            g.MouseLeave += delegate { if (survol < 0) return; survol = -1; g.Cursor = Cursors.Default; g.InvalidateColumn(colonne); };
+            g.CellMouseClick += delegate(object s, DataGridViewCellMouseEventArgs e) { if (e.Button == MouseButtons.Left && e.ColumnIndex == colonne && t(e.RowIndex) != null) clic(g.Rows[e.RowIndex].Tag); };
+            g.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode != Keys.Enter || g.SelectedRows.Count == 0 || t(g.SelectedRows[0].Index) == null) return; e.Handled = true; clic(g.SelectedRows[0].Tag); };
+        }
+    }
+
+    // La vignette que Windows sait faire d'un fichier : vidéo, document...
+    static class Vignettes
+    {
+        [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IFabrique { [PreserveSig] int Image(Taille t, int options, out IntPtr image); }
+        [StructLayout(LayoutKind.Sequential)] struct Taille { public int L, H; }
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)] static extern int SHCreateItemFromParsingName(string p, IntPtr c, ref Guid id, [MarshalAs(UnmanagedType.Interface)] out IFabrique f);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+        // Windows veut un fil à part, et certains fichiers le bloquent : on n'attend pas plus de huit secondes.
+        public static Bitmap Lire(string p, int cote)
+        {
+            if (!Natif.SousWindows) return null; Bitmap r = null; Thread t = new Thread(delegate() { r = Demander(p, cote); }); t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start(); return t.Join(8000) ? r : null;
+        }
+        static Bitmap Demander(string p, int cote)
+        {
+            IntPtr h = IntPtr.Zero;
+            try { IFabrique f; Guid id = typeof(IFabrique).GUID; if (SHCreateItemFromParsingName(p, IntPtr.Zero, ref id, out f) != 0 || f == null) return null; if (f.Image(new Taille { L = cote, H = cote }, 0x8, out h) != 0 || h == IntPtr.Zero) return null; return Image.FromHbitmap(h); }       // 8 : seulement une vraie vignette, pas une icône
+            catch (Exception) { return null; } finally { if (h != IntPtr.Zero) DeleteObject(h); }
+        }
+    }
+
+    public class ContenuApercu { public Image Image; public string Texte, Infos = ""; }
+
+    public class Apercu : Panel
+    {
+        readonly RichTextBox texte = new RichTextBox(); readonly Label infos = new Label(); readonly Panel dessin = new Fluide(); Image image; int tour; string courant, message = ""; Suivi en; public Action<string> Ouvert = delegate { };
+        sealed class Fluide : Panel { public Fluide() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); } }
+        public string Texte { get { return texte.Visible ? texte.Text : message; } } public bool AImage { get { return image != null; } }
+
+        public Apercu()
+        {
+            BackColor = Ui.Carte; Padding = new Padding(Ui.P(12), Ui.P(4), 0, 0); texte.Dock = dessin.Dock = DockStyle.Fill; texte.ReadOnly = true; texte.BorderStyle = BorderStyle.None; texte.BackColor = Ui.Carte; texte.ForeColor = Ui.Encre; texte.Font = new Font("Segoe UI", 9.5f); texte.DetectUrls = false; texte.ScrollBars = RichTextBoxScrollBars.Vertical; Theme.Barres(texte);
+            infos.Dock = DockStyle.Bottom; infos.Height = Ui.P(44); infos.ForeColor = Ui.Gris; infos.UseMnemonic = false; infos.TextAlign = ContentAlignment.MiddleLeft; infos.Font = new Font("Segoe UI", 9f); infos.AutoEllipsis = true; dessin.BackColor = Ui.Carte; dessin.Paint += Peindre; dessin.DoubleClick += delegate { if (courant != null) Ouvert(courant); };
+            Controls.Add(texte); Controls.Add(dessin); Controls.Add(infos); Vider("Cliquez sur un fichier\npour le voir ici.");
+        }
+        void Peindre(object s, PaintEventArgs e)
+        {
+            e.Graphics.Clear(Ui.Carte); Rectangle z = dessin.ClientRectangle;
+            if (image == null) { using (Font f = new Font("Segoe UI", 10f)) TextRenderer.DrawText(e.Graphics, message, f, z, Ui.Gris, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix); return; }
+            double k = Math.Min(1.0 * z.Width / image.Width, 1.0 * z.Height / image.Height); int l = Math.Max(1, (int)(image.Width * k)), h = Math.Max(1, (int)(image.Height * k)); e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic; e.Graphics.DrawImage(image, new Rectangle(z.X + (z.Width - l) / 2, z.Y + (z.Height - h) / 2, l, h));
+        }
+        public void Vider(string t) { tour++; courant = null; if (en != null) en.DoitArreter = delegate { return true; }; Poser(new ContenuApercu(), t); }
+        void Poser(ContenuApercu c, string t) { Image a = image; image = c.Image; if (a != null) a.Dispose(); message = t; infos.Text = c.Infos; texte.Visible = c.Texte != null; dessin.Visible = c.Texte == null; if (c.Texte != null) { texte.Text = c.Texte; texte.SelectionStart = 0; } dessin.Invalidate(); }
+
+        // Un texte mis en forme par la page, par exemple les passages trouvés.
+        public void Ecrire(string quoi, string bas, Action<RichTextBox> faire) { Vider(""); courant = quoi; Poser(new ContenuApercu { Texte = "", Infos = bas }, ""); faire(texte); texte.SelectionStart = 0; texte.SelectionLength = 0; texte.ScrollToCaret(); }
+
+        public void Montrer(string chemin)
+        {
+            if (chemin == null) { Vider("Cliquez sur un fichier\npour le voir ici."); return; } if (chemin == courant) return; Vider("Lecture..."); courant = chemin; int moi = tour; bool stop = false; Suivi s = new Suivi { DoitArreter = delegate { return stop || moi != tour; } }; en = s; Control c = this;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                ContenuApercu r; try { r = Lire(chemin, s); } catch (Arret) { return; } catch (Exception) { r = new ContenuApercu(); }
+                try { if (c.IsHandleCreated && !c.IsDisposed) c.BeginInvoke(new Action(delegate { if (moi != tour || IsDisposed) { if (r.Image != null) r.Image.Dispose(); return; } Poser(r, r.Image == null && r.Texte == null ? "Pas d'aperçu pour ce type de fichier.\n\nDouble-cliquez pour l'ouvrir." : ""); })); } catch (InvalidOperationException) { }
+            });
+        }
+
+        public static ContenuApercu Lire(string p, Suivi s)
+        {
+            ContenuApercu r = new ContenuApercu(); if (Directory.Exists(p)) { List<string> d = Directory.GetDirectories(p).Select(x => Path.GetFileName(x) + "\\").OrderBy(x => x).ToList(), f = Directory.GetFiles(p).Select(Path.GetFileName).OrderBy(x => x).ToList(); r.Infos = Format.Pluriel(d.Count, "dossier", "dossiers") + ", " + Format.Pluriel(f.Count, "fichier", "fichiers"); r.Texte = d.Count + f.Count == 0 ? "Dossier vide." : string.Join("\n", d.Concat(f).Take(200).ToArray()); return r; }
+            FileInfo i = new FileInfo(p); if (!i.Exists) { r.Texte = "Ce fichier n'est plus à cet endroit."; return r; } r.Infos = Format.Taille(i.Length) + ", modifié le " + Format.Date(i.LastWriteTime); if ((i.Attributes & (FileAttributes)0x400000) != 0 || (i.Attributes & FileAttributes.Offline) != 0) { r.Texte = "Ce fichier est seulement en ligne. Ouvrez-le pour le télécharger."; return r; }
+            string e = i.Extension.ToLowerInvariant(); if (Regex.IsMatch(e, "^\\.(jpe?g|png|bmp|gif)$") && i.Length < 80L << 20) try
+            {
+                using (Image im = Dessin.Ouvrir(File.ReadAllBytes(p))) { Dessin.Redresser(im); s.Verifier(); r.Infos = im.Width + " x " + im.Height + ", " + r.Infos; double k = Math.Min(1, 900.0 / Math.Max(im.Width, im.Height)); r.Image = Dessin.Retailler(im, Math.Max(1, (int)(im.Width * k)), Math.Max(1, (int)(im.Height * k)), Image.IsAlphaPixelFormat(im.PixelFormat)); return r; }
+            }
+            catch (Arret) { throw; } catch (Exception) { }
+            if (Lecteur.Extensions.Contains(e) && i.Length < 60L << 20) try { string t = Lecteur.Nettoyer(Lecteur.Extraire(p, s)).Replace('\f', '\n').Trim(); t = Regex.Replace(t, "\n{3,}", "\n\n"); if (t.Length > 0) { r.Texte = t.Length > 6000 ? t.Substring(0, 6000) + "\n[...]" : t; return r; } } catch (Arret) { throw; } catch (Exception) { }
+            r.Image = Vignettes.Lire(p, 512); return r;
+        }
+        protected override void Dispose(bool b) { if (b) { tour++; if (image != null) image.Dispose(); image = null; } base.Dispose(b); }
     }
 
     // ================================================================ Doublons et gros fichiers
@@ -2525,8 +3164,8 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
     {
         public override string Nom { get { return "Doublons et gros fichiers"; } }
         public override string Resume { get { return "Récupérer de la place sans rien perdre"; } }
-        readonly ChoixLieu lieu; public readonly TabControl Onglets = new TabControl();
-        readonly TabPage pageDoublons = new TabPage("Doublons"), pageGros = new TabPage("Gros fichiers");
+        readonly ChoixLieu lieu; public readonly Puces Onglets = new Puces(new[] { "Doublons", "Gros fichiers" }, new[] { "doublons", "disque" }); readonly Panel listes = new Panel(); public readonly ComboBox Regle = new Deroulante(); readonly Label aide = new Label(); string prefere;
+        static readonly string[] regles = { "à choisir moi-même", "la copie conseillée", "la plus ancienne", "la plus récente", "celle d'un dossier..." };
         public readonly DataGridView Doublons, Gros; readonly Button jeter;
         public ResultatDoublons Resultat; const int MaxGroupes = 1500;
 
@@ -2535,44 +3174,49 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             lieu = new ChoixLieu("doublons.lieu", Lieux.Personnels(), 1);
             haut.Controls.Add(Ui.Ligne(Ui.Texte("Où chercher :"), lieu, Ui.Principal("Chercher", delegate { Lancer(); })));
             etat.Text = "Rien n'est supprimé sans votre accord.";
-            Doublons = Grille(); Gros = Grille();
-            Onglets.Dock = DockStyle.Fill; Onglets.Padding = new Point(Ui.P(12), Ui.P(5));
-            Remplir(pageDoublons, Doublons, "Chaque bloc regroupe des fichiers au contenu identique. Une copie de chaque bloc est toujours gardée.", Ui.Bouton("Cocher les copies en trop", Ui.LagonClair, Ui.Encre, delegate { CocherCopies(); }));
-            Remplir(pageGros, Gros, "Du plus gros au plus petit. Cochez seulement ceux dont vous n'avez plus besoin.", null);
-            Onglets.TabPages.Add(pageDoublons); Onglets.TabPages.Add(pageGros);
-            Onglets.SelectedIndexChanged += delegate { Rafraichir(); };
-            zone.Controls.Add(Onglets);
-            Montrer(Onglets, false, "Choisissez où chercher, puis cliquez sur « Chercher ».");
+            Doublons = Grille(false); Gros = Grille(true); listes.Dock = DockStyle.Fill; listes.BackColor = Ui.Carte; listes.Controls.Add(Doublons); listes.Controls.Add(Gros); Gros.Visible = false; aide.Dock = DockStyle.Top; aide.Height = Ui.P(26); aide.ForeColor = Ui.Gris; aide.UseMnemonic = false; aide.AutoEllipsis = true; listes.Controls.Add(aide);
+            Regle.Items.AddRange(regles); Regle.SelectedIndex = 0; Regle.Width = Ui.P(200); Regle.SelectedIndexChanged += delegate { if (!muet) Appliquer(); };
+            haut.Controls.Add(Ui.Ligne(Onglets, Ui.Texte("Dans chaque bloc, garder :"), Regle)); Onglets.Choix += delegate { Doublons.Visible = Onglets.SelectedIndex == 0; Gros.Visible = !Doublons.Visible; Aider(); DataGridView g = Doublons.Visible ? Doublons : Gros; if (Vue.Visible) Vue.Montrer(Choisi(g)); }; Aider();
+            zone.Controls.Add(listes); AvecApercu(delegate(object o) { return o is Fichier ? ((Fichier)o).Chemin : null; }, Doublons, Gros);
+            Montrer(listes, false, "Choisissez où chercher, puis cliquez sur « Chercher ».");
+            boutonsBas.Controls.Add(Ui.Simple("Tout garder", delegate { ToutGarder(); }));
             boutonsBas.Controls.Add(Ui.Simple("Ouvrir la Corbeille", delegate { Ui.Ouvrir(this, "explorer.exe", "shell:RecycleBinFolder"); }));
-            jeter = Ui.Bouton("Envoyer à la Corbeille", Ui.Corail, Color.White, delegate { Jeter(); }); boutonsBas.Controls.Add(jeter);
+            jeter = Ui.Bouton("Envoyer à la Corbeille", Ui.Corail, Ui.Blanc, delegate { Jeter(); }); boutonsBas.Controls.Add(jeter);
             Total();
         }
 
-        DataGridView Grille()
+        DataGridView Grille(bool tri)
         {
-            DataGridView g = Ui.Grille(true, "Jeter", new Colonne("Fichier", 40, 0, false), new Colonne("Dossier", 60, 0, false), new Colonne("Taille", 0, 90, true), new Colonne("Modifié le", 0, 110, true));
+            DataGridView g = Ui.Grille(true, "Garder ou effacer", new Colonne("Fichier", 45, 0, false), new Colonne("Dossier", 55, 0, false), new Colonne("Taille", 0, 75, true), new Colonne(tri ? "Modifié le" : "Sur ce PC depuis", 0, tri ? 95 : 120, true)); g.Columns[0].Tag = "garder"; g.Columns[0].Width = Ui.P(118); g.RowTemplate.Height = Ui.P(32);
             g.CellClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0 && e.ColumnIndex == 0) Basculer(g, e.RowIndex); };
             g.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0 && e.ColumnIndex > 0) Ui.OuvrirFichier(this, Choisi(g), false); };
             g.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Space && g.CurrentRow != null) { Basculer(g, g.CurrentRow.Index); e.Handled = true; } };
-            return g;
+            Enrichir(g, 1, tri, delegate(object o) { return o is Fichier ? ((Fichier)o).Chemin : null; }); return g;
         }
+        bool muet;
+        void Aider() { aide.Text = Onglets.SelectedIndex == 0 ? "Cliquez sur « Garder » ou « Effacer » pour changer. Dans chaque bloc, une copie est toujours gardée." : "Cliquez sur « Garder » pour passer à « Effacer », seulement si vous n'en avez plus besoin."; }
+        public void ToutGarder() { foreach (Fichier x in Tous()) x.Coche = false; muet = true; Regle.SelectedIndex = 0; muet = false; Rafraichir(); }
+        public override void Deposer(string[] f) { Lancer(Dossier(f)); }
 
-        void Remplir(TabPage p, DataGridView g, string aide, Button special)
+        // La règle choisie décide de la copie gardée. Un bloc sans copie dans le dossier préféré n'est pas touché.
+        public static Fichier AGarder(Groupe g, int regle, string dossier)
         {
-            p.BackColor = Color.White; p.UseVisualStyleBackColor = false;
-            TableLayoutPanel t = new Tableau(); t.Dock = DockStyle.Fill; t.ColumnCount = 1; t.RowCount = 3; t.Padding = new Padding(Ui.P(8));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            t.RowStyles.Add(new RowStyle(SizeType.AutoSize)); t.RowStyles.Add(new RowStyle(SizeType.AutoSize)); t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            Label a = Ui.Texte(aide); a.Margin = new Padding(0, 0, 0, Ui.P(8)); t.Controls.Add(a, 0, 0);
-            Rangee f = Ui.Ligne(); f.Margin = new Padding(0, 0, 0, Ui.P(4)); if (special != null) f.Controls.Add(special);
-            f.Controls.Add(Ui.Simple("Tout décocher", delegate { foreach (Fichier x in Tous()) x.Coche = false; Rafraichir(); }));
-            f.Controls.Add(Ui.Simple("Ouvrir le fichier", delegate { Ui.OuvrirFichier(this, Choisi(g), false); }));
-            f.Controls.Add(Ui.Simple("Montrer dans son dossier", delegate { Ui.OuvrirFichier(this, Choisi(g), true); }));
-            t.Controls.Add(f, 0, 1); t.Controls.Add(g, 0, 2); p.Controls.Add(t); Ui.Regler(t, 1, f);
+            return regle == 1 ? g.Fichiers.FirstOrDefault(f => f.Garde) : regle == 2 ? g.Fichiers.OrderBy(f => f.Cree).ThenBy(f => f.Modifie).First() : regle == 3 ? g.Fichiers.OrderByDescending(f => f.Cree).ThenByDescending(f => f.Modifie).First() : g.Fichiers.FirstOrDefault(f => Parcours.EstDans(f.Chemin, dossier));
+        }
+        void Appliquer()
+        {
+            int r = Regle.SelectedIndex; if (Resultat == null) return; if (r == 0) { foreach (Fichier f in Resultat.Groupes.SelectMany(g => g.Fichiers)) f.Coche = false; Rafraichir(); return; }
+            if (r == 4) { string d = Ui.DemanderDossier(FindForm(), "Dans quel dossier garder les copies ?", ""); if (d == null) { muet = true; Regle.SelectedIndex = 0; muet = false; return; } prefere = Parcours.Propre(d); }
+            Appliquer(r, prefere);
+        }
+        public void Appliquer(int regle, string dossier)
+        {
+            int sans = 0; foreach (Groupe g in Resultat.Groupes.Take(MaxGroupes)) { Fichier k = AGarder(g, regle, dossier); if (k == null) sans++; foreach (Fichier f in g.Fichiers) f.Coche = k != null && f != k; }
+            Rafraichir(); if (regle == 4) etat.Text = "Copies gardées dans « " + dossier + " »." + (sans > 0 ? " " + Format.Pluriel(sans, "bloc n'a aucune copie", "blocs n'ont aucune copie") + " dans ce dossier : rien n'y est effacé." : "");
         }
 
         static string Choisi(DataGridView g) { Fichier f = Ui.Choisi(g) as Fichier; return f == null ? null : f.Chemin; }
-        protected override void Interrompu() { Montrer(Onglets, false, "Recherche arrêtée. Rien n'a été touché."); }
+        protected override void Interrompu() { Montrer(listes, false, "Recherche arrêtée. Rien n'a été touché."); }
 
         public void Lancer(string dossier) { lieu.Ajouter(dossier); Lancer(); }
         public void Lancer()
@@ -2581,7 +3225,7 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             if (Occupe || l == null) return;
             if (l.Dossiers.Count == 1 && Parcours.EstProtege(l.Dossiers[0])) { Ui.Dire(this, "Ce dossier appartient à Windows ou à vos logiciels. Y supprimer des fichiers pourrait empêcher l'ordinateur de fonctionner.\n\nChoisissez un autre dossier."); return; }
             if (l.Dossiers.Any(Lieux.EstGoogleDrive)) { Ui.Dire(this, "Ce disque est Google Drive : tout devrait être téléchargé. Choisissez un dossier de l'ordinateur."); return; }
-            Resultat = null; Total(); Montrer(Onglets, false, "Recherche en cours...");
+            Resultat = null; muet = true; Regle.SelectedIndex = 0; muet = false; Total(); Montrer(listes, false, "Recherche en cours...");
             Travailler("Lecture des dossiers...", delegate(Suivi s) { return new MoteurDoublons().Chercher(l.Dossiers, s); }, delegate(object o)
             {
                 Resultat = (ResultatDoublons)o; Afficher();
@@ -2603,13 +3247,13 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
                 foreach (Fichier f in g.Fichiers) l.Add(Rang(Doublons, f));
             }
             Doublons.Rows.AddRange(l.ToArray()); Gros.Rows.AddRange(Resultat.Gros.Select(f => Rang(Gros, f)).ToArray());
-            pageDoublons.Text = "Doublons (" + Format.Pluriel(Resultat.Groupes.Count, "bloc", "blocs") + ")"; pageGros.Text = "Gros fichiers (" + Resultat.Gros.Count.ToString("N0", Format.Fr) + ")";
-            Montrer(Onglets, Doublons.Rows.Count + Gros.Rows.Count > 0, "Aucun doublon et aucun fichier de plus de 10 Mo ici.");
+            Onglets.Compter(Resultat.Groupes.Count, Resultat.Gros.Count); if (Resultat.Groupes.Count == 0 && Resultat.Gros.Count > 0) Onglets.SelectedIndex = 1;
+            Montrer(listes, Doublons.Rows.Count + Gros.Rows.Count > 0, "Aucun doublon et aucun fichier de plus de 10 Mo ici.");
             Doublons.ClearSelection(); Gros.ClearSelection(); Total();
         }
         static DataGridViewRow Rang(DataGridView g, Fichier f)
         {
-            DataGridViewRow l = Ui.Rang(g, f, f.Coche, f.Nom, f.Dossier, Format.Taille(f.Taille), Format.Date(f.Modifie)); l.Cells[2].Style.ForeColor = Ui.Gris;
+            DataGridViewRow l = Ui.Rang(g, f, f.Coche, f.Nom, f.Dossier, Format.Taille(f.Taille), Format.Date(g.Columns[4].HeaderText == "Modifié le" ? f.Modifie : f.Cree)); l.Cells[2].Style.ForeColor = Ui.Gris;
             return l;
         }
 
@@ -2626,7 +3270,7 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
         void Total()
         {
             List<Fichier> c = Tous().Where(f => f.Coche).ToList();
-            total.Text = c.Count == 0 ? "Aucun fichier coché" : Format.Pluriel(c.Count, "fichier coché", "fichiers cochés") + ", " + Format.Taille(c.Sum(f => f.Taille));
+            total.Text = c.Count == 0 ? "Rien à effacer pour l'instant" : Format.Pluriel(c.Count, "fichier à effacer", "fichiers à effacer") + ", " + Format.Taille(c.Sum(f => f.Taille));
             Ui.Activer(jeter, c.Count > 0, Ui.Corail);
         }
 
@@ -2634,21 +3278,20 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
         {
             Fichier f = g.Rows[ligne].Tag as Fichier;
             if (f == null || Occupe) return;
-            if (!f.Coche && g == Doublons && f.Groupe.Fichiers.All(x => x == f || x.Coche)) { Ui.Dire(this, "Les autres copies de ce fichier sont déjà cochées. Pour jeter celle-ci, décochez d'abord celle que vous voulez garder."); return; }
+            if (!f.Coche && g == Doublons && f.Groupe.Fichiers.All(x => x == f || x.Coche)) { Ui.Dire(this, "Toutes les autres copies de ce fichier sont déjà sur « Effacer ». Pour effacer celle-ci, remettez d'abord sur « Garder » celle que vous voulez garder."); return; }
             f.Coche = !f.Coche; Rafraichir();
         }
         public void CocherCopies()
         {
             if (Resultat == null) return;
-            foreach (Groupe g in Resultat.Groupes.Take(MaxGroupes)) foreach (Fichier f in g.Fichiers) f.Coche = !f.Garde;
-            Rafraichir();
+            muet = true; Regle.SelectedIndex = 1; muet = false; Appliquer(1, null);
         }
 
         public string Question(List<Fichier> c)
         {
             StringBuilder t = new StringBuilder("Envoyer " + Format.Pluriel(c.Count, "fichier", "fichiers") + " à la Corbeille (" + Format.Taille(c.Sum(f => f.Taille)) + ") ?\n\nVous pourrez encore les récupérer dans la Corbeille tant que vous ne l'avez pas vidée.");
             int perdus = c.Where(f => f.Groupe != null).Select(f => f.Groupe).Distinct().Count(g => g.Fichiers.All(f => f.Coche)), nuage = c.Count(f => Lieux.DansOneDrive(f.Chemin));
-            if (perdus > 0) t.Append("\n\nAttention : pour ").Append(Format.Pluriel(perdus, "fichier", "fichiers")).Append(", toutes les copies sont cochées. Il n'en restera aucune.");
+            if (perdus > 0) t.Append("\n\nAttention : pour ").Append(Format.Pluriel(perdus, "fichier", "fichiers")).Append(", toutes les copies sont sur « Effacer ». Il n'en restera aucune.");
             if (nuage > 0) t.Append("\n\nAttention : ").Append(Format.Pluriel(nuage, "fichier est rangé", "fichiers sont rangés")).Append(" dans OneDrive et disparaîtr").Append(nuage > 1 ? "ont" : "a").Append(" aussi de vos autres appareils.");
             return t.ToString();
         }
@@ -2746,12 +3389,13 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
                 if (e.KeyCode == Keys.Enter) { Descendre(); e.Handled = true; }
                 if (e.KeyCode == Keys.Back && Ici != null && Ici.Parent != null) { Entrer(Ici.Parent); e.Handled = true; }
             };
-            Liste.CellPainting += Barre;
+            Liste.CellPainting += Barre; Enrichir(Liste, 0, true, delegate(object o) { return o is LigneCarte ? ((LigneCarte)o).Chemin : null; });
             zone.Controls.Add(Liste); Montrer(Liste, false, "Choisissez un disque ou un dossier, puis cliquez sur « Mesurer ».");
             boutonsBas.Controls.Add(Ui.Simple("Ouvrir dans l'Explorateur", delegate { LigneCarte x = Ui.Choisi(Liste) as LigneCarte; Ui.OuvrirFichier(this, x != null && x.Chemin != null ? x.Chemin : Ici == null ? null : Ici.Chemin, x != null && x.Dossier == null && x.Chemin != null); }));
             remonter.Enabled = false;
         }
 
+        public override void Deposer(string[] f) { Lancer(Dossier(f)); }
         void Descendre() { LigneCarte x = Ui.Choisi(Liste) as LigneCarte; if (x != null && x.Dossier != null) Entrer(x.Dossier); }
         protected override void Interrompu() { Montrer(Liste, false, "Mesure arrêtée."); }
         public void Lancer(string dossier) { lieu.Ajouter(dossier); Lancer(); }
@@ -2799,8 +3443,8 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             LigneCarte x = Liste.Rows[e.RowIndex].Tag as LigneCarte; if (x == null) return;
             e.PaintBackground(e.CellBounds, true);
             int texte = Ui.P(48), large = e.CellBounds.Width - texte - Ui.P(12), h = Ui.P(12), y = e.CellBounds.Top + (e.CellBounds.Height - h) / 2;
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(235, 238, 238))) e.Graphics.FillRectangle(b, e.CellBounds.Left + Ui.P(4), y, large, h);
-            using (SolidBrush b = new SolidBrush(x.Dossier != null ? Ui.Lagon : Color.FromArgb(214, 150, 60))) e.Graphics.FillRectangle(b, e.CellBounds.Left + Ui.P(4), y, (int)(large * x.Part), h);
+            using (SolidBrush b = new SolidBrush(Ui.Filet)) e.Graphics.FillRectangle(b, e.CellBounds.Left + Ui.P(4), y, large, h);
+            using (SolidBrush b = new SolidBrush(x.Dossier != null ? Ui.Lagon : Ui.Soleil)) e.Graphics.FillRectangle(b, e.CellBounds.Left + Ui.P(4), y, (int)(large * x.Part), h);
             string t = x.Part >= 0.01 || x.Part == 0 ? (x.Part * 100).ToString("0", Format.Fr) + " %" : "< 1 %";
             TextRenderer.DrawText(e.Graphics, t, Liste.Font, new Rectangle(e.CellBounds.Right - texte - Ui.P(4), e.CellBounds.Top, texte, e.CellBounds.Height), Ui.Encre, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             e.Handled = true;
@@ -2809,13 +3453,14 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
 
     // ================================================================ Bilan du PC
 
-    public class LigneBilan { public string Titre, Quoi, Valeur, Avis; public int Niveau; }   // niveau : 0 rien, 1 bien, 2 à surveiller, 3 à traiter
+    public class LigneBilan { public string Titre, Quoi, Valeur, Avis; public int Niveau; public string Bouton; public Action<PageBilan> Faire; }   // niveau : 0 rien, 1 bien, 2 à surveiller, 3 à traiter
 
     public class MoteurBilan
     {
         readonly List<LigneBilan> l = new List<LigneBilan>();
         void Partie(string t) { l.Add(new LigneBilan { Titre = t }); }
-        void Ligne(string q, string v, int n, string a) { l.Add(new LigneBilan { Quoi = q, Valeur = v, Niveau = n, Avis = a }); }
+        void Ligne(string q, string v, int n, string a) { Ligne(q, v, n, a, null, null); }
+        void Ligne(string q, string v, int n, string a, string bouton, Action<PageBilan> faire) { l.Add(new LigneBilan { Quoi = q, Valeur = v, Niveau = n, Avis = a, Bouton = bouton, Faire = faire }); }
         // Chaque information est demandée à part : si Windows en refuse une, les autres s'affichent quand même.
         void Essayer(string quoi, Action a) { try { a(); } catch (Arret) { throw; } catch (Exception) { Ligne(quoi, "non communiqué par Windows", 0, ""); } }
 
@@ -2840,14 +3485,13 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
                 {
                     if (!x.IsReady || x.TotalSize < 1L << 30) return;
                     double p = (double)x.TotalFreeSpace / x.TotalSize; int n = NiveauPlace(p);
-                    Ligne("Disque " + x.Name.TrimEnd('\\') + (x.VolumeLabel.Length > 0 ? " (" + x.VolumeLabel + ")" : ""), Format.Taille(x.TotalFreeSpace) + " libres sur " + Format.Taille(x.TotalSize), n, n == 1 ? "Bien" : n == 2 ? "À surveiller, un peu juste" : "Presque plein, faites de la place");
+                    Ligne("Disque " + x.Name.TrimEnd('\\') + (x.VolumeLabel.Length > 0 ? " (" + x.VolumeLabel + ")" : ""), Format.Taille(x.TotalFreeSpace) + " libres sur " + Format.Taille(x.TotalSize), n, n == 1 ? "Bien" : n == 2 ? "À surveiller, un peu juste" : "Presque plein", "Faire de la place", delegate(PageBilan b) { b.FaireDeLaPlace(x.RootDirectory.FullName); });
                 });
             }
-            Essayer("Corbeille", delegate { long o = Natif.PoidsCorbeille(); Ligne("Corbeille", Format.Taille(o), o > 2L << 30 ? 2 : 1, o > 2L << 30 ? "Videz-la pour récupérer cette place" : "Bien"); });
+            Essayer("Corbeille", delegate { long o = Corbeille.Poids(); Ligne("Corbeille", o == 0 ? "vide" : Format.Taille(o), o > 2L << 30 ? 2 : 1, o > 2L << 30 ? "Videz-la pour récupérer cette place" : "Bien", o == 0 ? null : "Vider", delegate(PageBilan b) { b.ViderCorbeille(o); }); });
             Essayer("Fichiers temporaires", delegate
             {
-                Noeud t = new MoteurCarte().Lire(Path.GetTempPath(), s);
-                Ligne("Fichiers temporaires", Format.Taille(t.Taille), t.Taille > 2L << 30 ? 2 : 1, t.Taille > 2L << 30 ? "Le nettoyage de Windows peut les retirer" : "Bien");
+                int n; long v, tout; Temporaires(false, s, out n, out v, out tout); Ligne("Fichiers temporaires", Format.Taille(tout), v > 2L << 30 ? 2 : 1, v > 2L << 30 ? Format.Taille(v) + " ne servent plus à rien" : "Bien", v < 50L << 20 ? null : "Nettoyer", delegate(PageBilan b) { b.Nettoyer(v); });
             });
 
             Partie("Santé des disques"); s.Dire("Santé des disques...", 40);
@@ -2859,16 +3503,18 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
                 {
                     int h = Convert.ToInt32(o["HealthStatus"]), m = Convert.ToInt32(o["MediaType"]);
                     Ligne(Convert.ToString(o["FriendlyName"]).Trim() + (m == 4 ? " (SSD, rapide)" : m == 3 ? " (disque à plateaux, plus lent)" : ""), h == 0 ? "en bon état" : h == 1 ? "signale un défaut" : h == 2 ? "en mauvais état" : "état inconnu",
-                        h == 0 ? 1 : h == 1 || h == 2 ? 3 : 0, h == 0 ? "Bien" : h == 1 || h == 2 ? "Copiez vos fichiers ailleurs dès maintenant" : "");
+                        h == 0 ? 1 : h == 1 || h == 2 ? 3 : 0, h == 0 ? "Bien" : h == 1 || h == 2 ? "Copiez vos fichiers ailleurs dès maintenant" : "", h == 1 || h == 2 ? "Sauvegarder" : null, delegate(PageBilan b) { b.Aller(10); });
                 }
             });
 
-            Partie("Mémoire"); s.Dire("Mémoire...", 55);
+            Partie(Pilotes.Titre); s.Dire("Pilotes...", 50); Pilotes.Lire(Ligne, Essayer);
+
+            Partie("Mémoire"); s.Dire("Mémoire...", 60);
             Essayer("Mémoire vive", delegate
             {
                 System.Management.ManagementObject o = Wmi(@"root\cimv2", "SELECT TotalVisibleMemorySize, FreePhysicalMemory FROM Win32_OperatingSystem")[0];
                 long t = Convert.ToInt64(o["TotalVisibleMemorySize"]) << 10, f = Convert.ToInt64(o["FreePhysicalMemory"]) << 10; double p = (double)(t - f) / t;
-                Ligne("Mémoire vive", Format.Taille(t - f) + " utilisés sur " + Format.Taille(t), p > 0.9 ? 3 : p > 0.8 ? 2 : 1, p > 0.9 ? "Presque pleine, fermez des logiciels" : p > 0.8 ? "Bien remplie en ce moment" : "Bien");
+                Ligne("Mémoire vive", Format.Taille(t - f) + " utilisés sur " + Format.Taille(t), p > 0.9 ? 3 : p > 0.8 ? 2 : 1, p > 0.9 ? "Presque pleine, fermez des logiciels" : p > 0.8 ? "Bien remplie en ce moment" : "Bien", p > 0.8 ? "Voir les logiciels" : null, delegate(PageBilan b) { Ui.Ouvrir(b, "taskmgr.exe", ""); });
             });
             Essayer("Logiciels les plus gourmands", delegate
             {
@@ -2883,7 +3529,7 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
                 List<string> actifs, coupes; Demarrage(out actifs, out coupes);
                 foreach (string a in actifs) Ligne(a, "se lance avec Windows", 0, "");
                 int n = actifs.Count;
-                Ligne("Au total", Format.Pluriel(n, "logiciel actif", "logiciels actifs") + (coupes.Count > 0 ? ", " + Format.Pluriel(coupes.Count, "désactivé", "désactivés") : ""), n > 10 ? 2 : 1, n > 10 ? "Désactivez ceux dont vous n'avez pas besoin tout de suite" : "Bien");
+                Ligne("Au total", Format.Pluriel(n, "logiciel actif", "logiciels actifs") + (coupes.Count > 0 ? ", " + Format.Pluriel(coupes.Count, "désactivé", "désactivés") : ""), n > 10 ? 2 : 1, n > 10 ? "Désactivez ceux dont vous n'avez pas besoin tout de suite" : "Bien", "Choisir", delegate(PageBilan b) { Ui.Ouvrir(b, "ms-settings:startupapps", ""); });
             });
 
             Partie("Windows"); s.Dire("Windows...", 85);
@@ -2900,15 +3546,33 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
                     if (DateTime.TryParse(Convert.ToString(o["InstalledOn"]), CultureInfo.GetCultureInfo("en-US"), DateTimeStyles.None, out d) && d > m) m = d;
                 if (m == DateTime.MinValue) throw new InvalidOperationException();
                 int j = (int)(DateTime.Now - m).TotalDays;
-                Ligne("Dernière mise à jour installée", Format.Date(m), j > 60 ? 2 : 1, j > 60 ? "Vérifiez les mises à jour de Windows" : "Bien");
+                Ligne("Dernière mise à jour installée", Format.Date(m), j > 60 ? 2 : 1, j > 60 ? "Vérifiez les mises à jour de Windows" : "Bien", "Chercher", delegate(PageBilan b) { Ui.Ouvrir(b, "ms-settings:windowsupdate", ""); });
             });
             Essayer("Dernier redémarrage", delegate
             {
                 string t = Convert.ToString(Wmi(@"root\cimv2", "SELECT LastBootUpTime FROM Win32_OperatingSystem")[0]["LastBootUpTime"]);
                 DateTime d = System.Management.ManagementDateTimeConverter.ToDateTime(t); int j = (int)(DateTime.Now - d).TotalDays;
-                Ligne("Dernier redémarrage", Format.DateHeure(d), j > 14 ? 2 : 1, j > 14 ? "Un « Redémarrer » lui ferait du bien (« Arrêter » ne suffit pas toujours)" : "Bien");
+                Ligne("Dernier redémarrage", Format.DateHeure(d), j > 14 ? 2 : 1, j > 14 ? "Un « Redémarrer » lui ferait du bien" : "Bien", j > 14 ? "Redémarrer" : null, delegate(PageBilan b) { b.Redemarrer(); });
             });
             return l;
+        }
+
+        // Ce que les logiciels ont laissé derrière eux et que personne n'a touché depuis une semaine. Un fichier encore utilisé est refusé par Windows, on le laisse.
+        public static Func<string> DossierTemporaire = Path.GetTempPath;
+        public static void Temporaires(bool effacer, Suivi s, out int nombre, out long vieux, out long tout)
+        {
+            nombre = 0; vieux = tout = 0; string racine = Path.GetFullPath(DossierTemporaire()); if (Path.GetPathRoot(racine).Length >= racine.TrimEnd('\\', '/').Length || !Regex.IsMatch(racine, "te?mp", RegexOptions.IgnoreCase)) throw new IOException("Dossier temporaire inattendu."); DateTime limite = DateTime.Now.AddDays(-7); Stack<string> pile = new Stack<string>(); List<string> dossiers = new List<string>(); pile.Push(racine);
+            while (pile.Count > 0)
+            {
+                s.Verifier(); string d = pile.Pop(); FileSystemInfo[] l; try { l = new DirectoryInfo(d).GetFileSystemInfos(); } catch (Exception) { continue; }
+                foreach (FileSystemInfo x in l) try
+                {
+                    if ((x.Attributes & FileAttributes.ReparsePoint) != 0) continue; if (x is DirectoryInfo) { pile.Push(x.FullName); if (x.CreationTime < limite) dossiers.Add(x.FullName); continue; }
+                    long o = ((FileInfo)x).Length; tout += o; if (x.LastWriteTime >= limite || x.CreationTime >= limite) continue; if (effacer) { s.Dire("Nettoyage...", -1); x.Attributes = FileAttributes.Normal; x.Delete(); } nombre++; vieux += o;
+                }
+                catch (Arret) { throw; } catch (Exception) { }
+            }
+            if (effacer) foreach (string d in dossiers.OrderByDescending(x => x.Length)) try { if (Directory.GetFileSystemEntries(d).Length == 0) Directory.Delete(d); } catch (Exception) { }
         }
 
         public static void Demarrage(out List<string> actifs, out List<string> coupes)
@@ -2939,17 +3603,40 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
     {
         public override string Nom { get { return "Bilan du PC"; } }
         public override string Resume { get { return "Place, santé des disques, démarrage, mémoire"; } }
-        public readonly DataGridView Liste; bool fait;
+        public readonly DataGridView Liste; bool fait; public readonly Puces Choix = new Puces(new[] { "Tout", "À regarder", "Pilotes" }, new[] { "bilan", "oeil", "puce" }); List<LigneBilan> dernier;
         public PageBilan()
         {
-            haut.Controls.Add(Ui.Ligne(Ui.Principal("Refaire le bilan", delegate { Lancer(); })));
-            etat.Text = "Ce bilan regarde seulement, il ne change rien.";
-            Liste = Ui.Grille(false, "", new Colonne("Élément", 36, 0, false), new Colonne("Mesure", 30, 0, false), new Colonne("Avis", 34, 0, false));
+            haut.Controls.Add(Ui.Ligne(Ui.Principal("Refaire le bilan", delegate { Lancer(); }), Choix)); Choix.Choix += delegate { if (dernier != null && !Occupe) Montrer1(); };
+            etat.Text = "Le bilan regarde sans rien changer. Les boutons au bout des lignes corrigent, après votre accord.";
+            Liste = Ui.Grille(false, "", new Colonne("Élément", 36, 0, false), new Colonne("Mesure", 32, 0, false), new Colonne("Avis", 32, 0, false), new Colonne("", 0, 170, false)); Liste.RowTemplate.Height = Ui.P(34);
+            new BoutonsListe(Liste, 3, delegate(object o) { return ((LigneBilan)o).Bouton; }, delegate(object o) { return ((LigneBilan)o).Niveau >= 2; }, delegate(object o) { if (!Occupe) ((LigneBilan)o).Faire(this); });
             zone.Controls.Add(Liste); Montrer(Liste, false, "");
-            boutonsBas.Controls.Add(Ui.Simple("Régler les logiciels au démarrage", delegate { Ui.Ouvrir(this, "ms-settings:startupapps", ""); }));
-            boutonsBas.Controls.Add(Ui.Simple("Nettoyage de Windows", delegate { Ui.Ouvrir(this, "ms-settings:storagesense", ""); }));
-            boutonsBas.Controls.Add(Ui.Simple("Mises à jour", delegate { Ui.Ouvrir(this, "ms-settings:windowsupdate", ""); }));
         }
+
+        // ------------------------------------------------------------ Corrections
+
+        public void Aller(int page) { Fenetre w = FindForm() as Fenetre; if (w != null) w.Aller(page); }
+        public void FaireDeLaPlace(string disque)
+        {
+            Fenetre w = FindForm() as Fenetre; if (w == null) return; int c = Ui.Choisir(this, "Par où commencer ?", "Trouver les doublons et les gros fichiers", "Voir quels dossiers prennent le plus de place", "Laisser Windows nettoyer (Assistant de stockage)");
+            if (c == 0) w.Aller(4); else if (c == 1) ((PageCarte)w.Aller(5)).Lancer(disque); else if (c == 2) Ui.Ouvrir(this, "ms-settings:storagesense", "");
+        }
+        public void ViderCorbeille(long poids)
+        {
+            int c = Ui.Choisir(this, "La Corbeille contient " + Format.Taille(poids) + ".\n\nUne fois vidée, ces fichiers sont perdus pour de bon.", "Regarder d'abord ce qu'elle contient", "Vider la Corbeille"); if (c == 0) { Ui.Ouvrir(this, "explorer.exe", "shell:RecycleBinFolder"); return; } if (c != 1) return;
+            IntPtr h = FindForm() == null ? IntPtr.Zero : FindForm().Handle; try { Corbeille.Vider(h); } catch (Exception e) { Ui.Dire(this, e.Message); return; } Refaire("Corbeille vidée : " + Format.Taille(poids) + " récupérés.");
+        }
+        public void Nettoyer(long poids)
+        {
+            if (!Ui.Demander(this, "Effacer les fichiers temporaires que personne n'a touchés depuis une semaine (" + Format.Taille(poids) + ") ?\n\nCe sont des restes laissés par les logiciels. Vos documents ne sont pas concernés.")) return;
+            Travailler("Nettoyage...", delegate(Suivi s) { int n; long v, t; MoteurBilan.Temporaires(true, s, out n, out v, out t); return v; }, delegate(object o) { Refaire(Format.Taille((long)o) + " de fichiers temporaires effacés."); });
+        }
+        public void Redemarrer()
+        {
+            if (!Ui.Demander(this, "Redémarrer le PC maintenant ?\n\nEnregistrez d'abord votre travail dans les autres logiciels.")) return; try { Machine.Executer("shutdown /r /t 0", false, 15000); } catch (Exception e) { Ui.Dire(this, "Windows n'a pas accepté : " + e.Message); }
+        }
+        string suite; void Refaire(string t) { suite = t; BeginInvoke(new Action(Lancer)); }
+
         public override void Ouverture() { if (!fait) Lancer(); }
         protected override void Interrompu() { Montrer(Liste, false, "Bilan arrêté."); }
         public void Lancer()
@@ -2958,22 +3645,99 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             fait = true; total.Text = ""; Montrer(Liste, false, "Bilan en cours...");
             Travailler("Bilan en cours...", delegate(Suivi s) { return new MoteurBilan().Lire(s); }, delegate(object o) { Afficher((List<LigneBilan>)o); });
         }
-        public void Afficher(List<LigneBilan> l)
+        // Tout, seulement ce qui demande une action, ou seulement les pilotes.
+        void Montrer1()
         {
+            List<LigneBilan> l = new List<LigneBilan>(); LigneBilan titre = null; bool mis = false; int c = Choix.SelectedIndex; foreach (LigneBilan x in dernier) { if (x.Titre != null) { titre = x; mis = false; continue; } if (c == 1 && x.Niveau < 2 || c == 2 && titre.Titre != Pilotes.Titre) continue; if (!mis) { l.Add(titre); mis = true; } l.Add(x); }
             Liste.Rows.Clear();
             Liste.Rows.AddRange(l.Select(x =>
             {
                 if (x.Titre != null) return Ui.RangTitre(Liste, x.Titre);
-                DataGridViewRow r = Ui.Rang(Liste, x, x.Quoi, x.Valeur, x.Avis);
-                r.Cells[2].Style.ForeColor = x.Niveau == 3 ? Ui.Corail : x.Niveau == 2 ? Color.FromArgb(150, 92, 0) : Ui.Lagon;
+                DataGridViewRow r = Ui.Rang(Liste, x, x.Quoi, x.Valeur, x.Avis, ""); for (int i = 0; i < 3; i++) r.Cells[i].ToolTipText = Convert.ToString(r.Cells[i].Value);
+                r.Cells[2].Style.ForeColor = x.Niveau == 3 ? Ui.Corail : x.Niveau == 2 ? Ui.Attention : Ui.Lagon;
                 if (x.Niveau >= 2) r.Cells[2].Style.Font = new Font(Liste.Font, FontStyle.Bold);
                 return r;
             }).ToArray());
-            Montrer(Liste, true, ""); Liste.ClearSelection();
-            int n = l.Count(x => x.Niveau >= 2);
-            total.Text = n == 0 ? (l.Any(x => x.Valeur != null && x.Valeur.StartsWith("non communiqué")) ? "Rien à signaler dans ce qui a pu être lu" : "Rien à signaler") : Format.Pluriel(n, "point à regarder", "points à regarder"); etat.Text = "Bilan du " + Format.DateHeure(DateTime.Now) + ". Il regarde seulement, il ne change rien.";
+            Montrer(Liste, l.Count > 0, "Rien à signaler. Tout va bien."); Liste.ClearSelection();
+        }
+        public void Afficher(List<LigneBilan> l)
+        {
+            int n = l.Count(x => x.Niveau >= 2); dernier = l; Choix.Compter(-1, n, -1); Montrer1();
+            total.Text = n == 0 ? (l.Any(x => x.Valeur != null && x.Valeur.StartsWith("non communiqué")) ? "Rien à signaler dans ce qui a pu être lu" : "Rien à signaler") : Format.Pluriel(n, "point à regarder", "points à regarder"); etat.Text = (suite == null ? "" : suite + " ") + "Bilan du " + Format.DateHeure(DateTime.Now) + ". Les boutons au bout des lignes corrigent, après votre accord."; suite = null;
         }
     }
+
+    // ================================================================ Pilotes : ce qui est installé, et la page officielle où chercher
+
+    public static class Pilotes
+    {
+        public const string Titre = "Pilotes";
+        public class Marque { public string Nom, Page, Quoi; }       // Quoi : ce que le site va demander
+        // Adresses vérifiées le 31/12/2026. Jamais d'autre site que celui du fabricant.
+        const string Serie = "le numéro de série", Modele = "le modèle";
+        static Marque M(string n, string p, string q) { return new Marque { Nom = n, Page = p, Quoi = q }; }
+        public static readonly Marque Nvidia = M("NVIDIA", "https://www.nvidia.com/fr-fr/drivers/", null), Amd = M("AMD", "https://www.amd.com/en/support/download/drivers.html", null), Intel = M("Intel", "https://www.intel.com/content/www/us/en/support/detect.html", null);
+        static readonly KeyValuePair<string, Marque>[] marques = {
+            Paire("hewlett|^hp\\b|compaq", M("HP", "https://support.hp.com/fr-fr", Serie)), Paire("dell|alienware", M("Dell", "https://www.dell.com/support/drivers", Serie)), Paire("lenovo|^ibm\\b", M("Lenovo", "https://support.lenovo.com", Serie)), Paire("asus", M("ASUS", "https://www.asus.com/fr/support/download-center/", Modele)),
+            Paire("acer|packard|emachines|gateway", M("Acer", "https://www.acer.com/fr-fr/support/drivers-and-manuals", Serie)), Paire("micro-star|\\bmsi\\b", M("MSI", "https://www.msi.com/support/download", Modele)), Paire("gigabyte|giga-byte", M("Gigabyte", "https://www.gigabyte.com/Support/Utility/Motherboard", Modele)), Paire("asrock", M("ASRock", "https://www.asrock.com/support/index.asp?cat=Drivers", Modele)),
+            Paire("microsoft", M("Microsoft Surface", "https://support.microsoft.com/fr-fr/help/4023482/surface-download-drivers-and-firmware", Modele)) };
+        static KeyValuePair<string, Marque> Paire(string a, Marque b) { return new KeyValuePair<string, Marque>(a, b); }
+        static string De(string nom) { return ("AEIOU".IndexOf(nom[0]) >= 0 ? "d'" : "de ") + nom; }
+        public static Marque Trouver(string fabricant) { return marques.Where(m => Regex.IsMatch(fabricant ?? "", m.Key, RegexOptions.IgnoreCase)).Select(m => m.Value).FirstOrDefault(); }
+        static bool Vague(string t) { return string.IsNullOrEmpty(t) || Regex.IsMatch(t, "to be filled|system (manufacturer|product|serial)|default string|not (applicable|specified|available)|^o\\.?e\\.?m|^none$|^0+$|invalid|all series|xxxx", RegexOptions.IgnoreCase); }
+        static string S(Dictionary<string, object> d, string k) { object v; return d.TryGetValue(k, out v) && v != null ? Convert.ToString(v).Trim() : ""; }
+
+        // La version affichée par NVIDIA est cachée dans celle de Windows : 32.0.15.6094 est la 560.94.
+        public static string Version(string marque, string v) { if (marque == "NVIDIA") { string c = Regex.Replace(v, "\\D", ""); if (c.Length > 5) { c = c.Substring(c.Length - 5); return c.Substring(0, 3) + "." + c.Substring(3); } } return v; }
+        static string Date(string t) { try { return Format.Date(System.Management.ManagementDateTimeConverter.ToDateTime(t)); } catch (Exception) { return t.Length >= 8 && t.Take(8).All(char.IsDigit) ? t.Substring(6, 2) + "/" + t.Substring(4, 2) + "/" + t.Substring(0, 4) : ""; } }
+
+        public static void Lire(Action<string, string, int, string, string, Action<PageBilan>> ligne, Action<string, Action> essayer)
+        {
+            Marque pc = null; string copie = "", nom = "";
+            essayer("Votre PC", delegate
+            {
+                Dictionary<string, object> o = Machine.Lire("SELECT Manufacturer, Model FROM Win32_ComputerSystem").First(); string f = S(o, "Manufacturer"), m = S(o, "Model"); pc = Vague(f) ? null : Trouver(f); string serie = ""; bool monte = pc == null || Vague(m);
+                if (monte) try { Dictionary<string, object> b = Machine.Lire("SELECT Manufacturer, Product FROM Win32_BaseBoard").First(); if (!Vague(S(b, "Product"))) { Marque x = Trouver(S(b, "Manufacturer")); if (x != null || Vague(f)) { pc = x; f = S(b, "Manufacturer"); m = S(b, "Product"); } } } catch (Exception) { }
+                if (pc != null && pc.Quoi == Serie) try { serie = S(Machine.Lire("SELECT SerialNumber FROM Win32_BIOS").First(), "SerialNumber"); } catch (Exception) { }
+                bool parSerie = pc != null && pc.Quoi == Serie && !Vague(serie); copie = parSerie ? serie : m; nom = pc != null && m.StartsWith(pc.Nom, StringComparison.OrdinalIgnoreCase) ? m : (pc != null ? pc.Nom : f) + " " + m; Marque k = pc; string c = copie, q = parSerie ? Serie : Modele;
+                ligne("Votre PC", nom.Trim(), 0, pc == null ? "Fabricant non reconnu" : "Tous ses pilotes sont chez " + pc.Nom, pc == null ? null : "Page " + De(pc.Nom), delegate(PageBilan b) { Ouvrir(b, k, c, q); });
+            });
+            Marque marque = pc; string aCopier = copie;
+            ligne("Pilotes proposés par Windows", "à regarder en premier", 0, "C'est le plus simple et le plus sûr", "Voir", delegate(PageBilan b) { Ui.Dire(b, "La page « Mises à jour facultatives » de Windows va s'ouvrir.\n\nSi « Mises à jour des pilotes » y figure, cochez ce qui vous intéresse, puis « Télécharger et installer ». Si la page est vide, Windows n'a rien de plus récent."); Ui.Ouvrir(b, "ms-settings:windowsupdate-optionalupdates", ""); });
+            essayer("Appareils en panne", delegate
+            {
+                List<Dictionary<string, object>> l = Machine.Lire("SELECT Name, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE ConfigManagerErrorCode <> 0").Where(d => { int n; return int.TryParse(S(d, "ConfigManagerErrorCode"), out n) && n != 0 && n != 22 && n != 24 && n != 45; }).ToList();       // 22 : coupé volontairement   24, 45 : débranché
+                if (l.Count == 0) ligne("Appareils sans pilote ou en panne", "aucun", 1, "Bien", null, null);
+                foreach (Dictionary<string, object> d in l.Take(8)) { string c = S(d, "ConfigManagerErrorCode"), n = S(d, "Name"); ligne(n.Length == 0 ? "Appareil inconnu" : n, c == "28" ? "aucun pilote installé" : c == "14" ? "attend un redémarrage" : "ne fonctionne pas (code " + c + ")", 3, c == "14" ? "Redémarrez le PC" : "Cherchez son pilote", c == "14" ? "Redémarrer" : marque == null ? "Voir" : "Page " + De(marque.Nom), c == "14" ? new Action<PageBilan>(delegate(PageBilan b) { b.Redemarrer(); }) : delegate(PageBilan b) { if (marque == null) Ui.Ouvrir(b, "ms-settings:windowsupdate-optionalupdates", ""); else Ouvrir(b, marque, aCopier, marque.Quoi); }); }
+            });
+            essayer("Carte graphique", delegate
+            {
+                foreach (Dictionary<string, object> d in Machine.Lire("SELECT Name, DriverVersion, DriverDate, PNPDeviceID FROM Win32_VideoController").Where(x => S(x, "PNPDeviceID").StartsWith("PCI", StringComparison.OrdinalIgnoreCase)))
+                {
+                    string n = S(d, "Name"), v = S(d, "DriverVersion"), id = S(d, "PNPDeviceID").ToUpperInvariant(); Marque m = id.Contains("VEN_10DE") ? Nvidia : id.Contains("VEN_1002") ? Amd : id.Contains("VEN_8086") ? Intel : null; bool secours = Regex.IsMatch(n, "basic display|affichage de base|graphique de base", RegexOptions.IgnoreCase); string dt = Date(S(d, "DriverDate"));
+                    ligne(n, secours ? "pilote de secours de Windows" : "version " + Version(m == null ? "" : m.Nom, v) + (dt.Length > 0 ? ", du " + dt : ""), secours ? 2 : 0, secours ? "Installez le vrai pilote" + (m == null ? "" : ", chez " + m.Nom) : m == null ? "" : "Comparez avec la version en ligne", m == null ? null : "Page " + De(m.Nom), m == null ? null : new Action<PageBilan>(delegate(PageBilan b) { Ouvrir(b, m, null, null); }));
+                }
+            });
+            essayer("Réseau et son", delegate
+            {
+                HashSet<string> vus = new HashSet<string>(); int nb = 0;
+                foreach (Dictionary<string, object> d in Machine.Lire("SELECT DeviceName, DeviceClass, DeviceID, DriverVersion, DriverDate, DriverProviderName FROM Win32_PnPSignedDriver WHERE DeviceClass = 'NET' OR DeviceClass = 'MEDIA'").OrderBy(x => S(x, "DeviceClass") == "NET" ? 0 : 1))
+                {
+                    string id = S(d, "DeviceID"), f = S(d, "DriverProviderName"), n = S(d, "DeviceName"); if (!Regex.IsMatch(id, "^(PCI|USB|HDAUDIO|INTELAUDIO)", RegexOptions.IgnoreCase) || f.Length == 0 || Regex.IsMatch(f, "microsoft|nvidia|amd|advanced micro", RegexOptions.IgnoreCase) || !vus.Add(n) || nb++ >= 6) continue;
+                    Marque m = Regex.IsMatch(f, "^intel", RegexOptions.IgnoreCase) ? Intel : marque; string dt = Date(S(d, "DriverDate")), c = m == marque ? aCopier : null; ligne(n, "version " + S(d, "DriverVersion") + (dt.Length > 0 ? ", du " + dt : ""), 0, m == null ? "" : m == Intel ? "L'outil d'Intel cherche tout seul" : "À prendre chez " + m.Nom, m == null ? null : "Page " + De(m.Nom), m == null ? null : new Action<PageBilan>(delegate(PageBilan b) { Ouvrir(b, m, c, m.Quoi); }));
+                }
+            });
+        }
+
+        public static Action<string> Copier = delegate(string t) { Clipboard.SetText(t); };
+        static void Ouvrir(PageBilan b, Marque m, string copie, string quoi)
+        {
+            bool copiee = false; if (!string.IsNullOrEmpty(copie)) try { Copier(copie); copiee = true; } catch (Exception) { }
+            string t = "La page officielle " + De(m.Nom) + " va s'ouvrir dans votre navigateur" + (m == Amd || m == Intel || m.Nom == "Lenovo" || m.Nom == "MSI" || m.Nom == "Gigabyte" || m.Nom == "ASRock" ? ", peut-être en anglais" : "") + ".\n\n" + (m == Nvidia ? "Choisissez le modèle de votre carte graphique, puis comparez la version proposée avec la vôtre." : m == Amd ? "Prenez l'outil qui détecte la carte tout seul, ou choisissez votre modèle." : m == Intel ? "L'outil gratuit d'Intel (« Download now ») trouve lui-même les pilotes à mettre à jour." : "Le site demande " + (quoi ?? Modele) + " de votre PC" + (copiee ? " : " + copie + ". Il est déjà copié, collez-le avec Ctrl + V." : ".")) + "\n\nLe programme ne peut pas savoir si une version plus récente existe : c'est cette page qui le dit. Si tout marche bien, rien ne presse. Laissez de côté les mises à jour du « BIOS ».\n\nOuvrir la page ?";
+            if (Ui.Demander(b, t)) Ui.Ouvrir(b, m.Page, "");
+        }
+    }
+
     // ================================================================ Comparateur de dossiers
 
     public enum Ecart { Seul1, Seul2, Recent1, Recent2, Different }
@@ -3095,11 +3859,13 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             Liste = Ui.Grille(true, "Copier", new Colonne("Fichier", 100, 0, false), new Colonne("Si vous cochez", 0, 210, false), new Colonne("Date dossier 1", 0, 125, true), new Colonne("Date dossier 2", 0, 125, true), new Colonne("Taille", 0, 80, true));
             Liste.CellClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0 && e.ColumnIndex == 0) Basculer(e.RowIndex); };
             Liste.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Space && Liste.CurrentRow != null) { Basculer(Liste.CurrentRow.Index); e.Handled = true; } };
+            Enrichir(Liste, 1, false, delegate(object o) { Difference d = o as Difference; return d == null ? null : (d.F1 ?? d.F2).Chemin; });
             zone.Controls.Add(Liste); Montrer(Liste, false, "Choisissez les deux dossiers, puis cliquez sur « Comparer ».");
             boutonsBas.Controls.Add(Ui.Simple("Montrer dans son dossier", delegate { Difference d = Ui.Choisi(Liste) as Difference; Ui.OuvrirFichier(this, d == null ? null : (d.F1 ?? d.F2).Chemin, true); }));
             copier = Ui.Principal("Copier ce qui est coché", delegate { Copier(); }); boutonsBas.Controls.Add(copier); Total();
         }
 
+        public override void Deposer(string[] f) { string[] d = f.Where(Directory.Exists).ToArray(); if (d.Length == 0) { Proposer(f); return; } if (d.Length > 1) { C1.Case.Text = d[0]; C2.Case.Text = d[1]; } else if (C1.Chemin.Length == 0) C1.Case.Text = d[0]; else C2.Case.Text = d[0]; }
         void Oublier() { if (Resultat == null) return; Resultat = null; Liste.Rows.Clear(); Montrer(Liste, false, "Les dossiers ont changé. Cliquez sur « Comparer »."); Total(); }
         protected override void Interrompu() { if (Resultat == null) Montrer(Liste, false, "Comparaison arrêtée."); else Lancer(); }
 
@@ -3372,7 +4138,7 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
     {
         public override string Nom { get { return "Conversion en PDF"; } }
         public override string Resume { get { return "Tout un dossier de documents d'un seul coup"; } }
-        public readonly CaseDossier Source; readonly CheckBox sous = new CheckBox(); readonly ComboBox ou = new ComboBox(), avec = new ComboBox(); public readonly DataGridView Liste; readonly Button convertir;
+        public readonly CaseDossier Source; readonly CheckBox sous = new Coche(); readonly ComboBox ou = new Deroulante(), avec = new Deroulante(); public readonly DataGridView Liste; readonly Button convertir;
         public List<AConvertir> Docs = new List<AConvertir>();
 
         public PagePdf()
@@ -3388,7 +4154,8 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             Liste = Ui.Grille(true, "", new Colonne("Document", 38, 0, false), new Colonne("Dossier", 36, 0, false), new Colonne("État", 26, 0, false));
             Liste.CellClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0 && e.ColumnIndex == 0) Basculer(e.RowIndex); };
             Liste.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0 && e.ColumnIndex > 0) OuvrirPdf(); };
-            zone.Controls.Add(Liste); Vider();
+            boutonsBas.Controls.Add(Ui.Simple("Tout réunir en un seul PDF", delegate { string[] l = Docs.Where(a => a.Coche).Select(a => a.F.Chemin).ToArray(); if (l.Length == 0) { Ui.Dire(this, "Cochez d'abord les documents à réunir."); return; } Fenetre w = FindForm() as Fenetre; if (w != null) ((PageReunir)w.Aller(Numeros.Reunir)).Ajouter(l); }));
+            zone.Controls.Add(Liste); Func<object, string> chemin = delegate(object o) { return o is AConvertir ? ((AConvertir)o).F.Chemin : null; }; Enrichir(Liste, 1, true, chemin); AvecApercu(chemin, Liste); Vider();
             boutonsBas.Controls.Add(Ui.Simple("Ouvrir le PDF", delegate { OuvrirPdf(); }));
             convertir = Ui.Principal("Convertir en PDF", delegate { Convertir(); }); boutonsBas.Controls.Add(convertir); Total();
         }
@@ -3405,6 +4172,7 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
         void Vider() { Docs = new List<AConvertir>(); Liste.Rows.Clear(); Montrer(Liste, false, "Choisissez un dossier, puis cliquez sur « Lister les documents »."); if (convertir != null) Total(); }
         protected override void Interrompu() { Afficher(); }
 
+        public override void Deposer(string[] f) { if (Directory.Exists(f[0])) { Source.Case.Text = f[0]; Lister(); } else Recevoir(f); }
         HashSet<string> seulement;
         // Des fichiers choisis un par un : le PDF se met à côté de chacun.
         public void Recevoir(string[] f) { if (Occupe || f.Length == 0) return; ou.SelectedIndex = 1; Source.Case.Text = Path.GetDirectoryName(Path.GetFullPath(f[0])); seulement = new HashSet<string>(f.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase); Lister(); }
@@ -3618,11 +4386,12 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             Liste = Ui.Grille(true, "Ranger", new Colonne("Fichier", 38, 0, false), new Colonne("Dossier actuel", 62, 0, false), new Colonne("Date", 0, 100, true), new Colonne("Date trouvée dans", 0, 200, false));
             Liste.CellClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0 && e.ColumnIndex == 0) Basculer(e.RowIndex); };
             Liste.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e) { ARanger a = Ui.Choisi(Liste) as ARanger; if (e.RowIndex >= 0 && e.ColumnIndex > 0 && a != null) Ui.OuvrirFichier(this, a.F.Chemin, false); };
-            zone.Controls.Add(Liste);
+            zone.Controls.Add(Liste); Func<object, string> chemin = delegate(object o) { return o is ARanger ? ((ARanger)o).F.Chemin : null; }; Enrichir(Liste, 1, true, chemin); AvecApercu(chemin, Liste);
             annuler = Ui.Simple("Annuler le dernier rangement", delegate { Annuler(); }); ranger = Ui.Principal("Ranger ce qui est coché", delegate { Ranger(); });
             boutonsBas.Controls.Add(annuler); boutonsBas.Controls.Add(ranger); Vider();
         }
         public override void Ouverture() { annuler.Enabled = MoteurPhotos.DernierJournal() != null; }
+        public override void Deposer(string[] f) { Source.Case.Text = Dossier(f); Preparer(); }
         void Vider() { Photos = new List<ARanger>(); Liste.Rows.Clear(); Montrer(Liste, false, "Choisissez le dossier à trier, puis cliquez sur « Préparer le rangement »."); if (ranger != null) Total(); }
         protected override void Interrompu() { Vider(); Ouverture(); }
 
@@ -3967,7 +4736,7 @@ document.currentScript.remove()})()</script>";
             haut.Controls.Add(Ui.Ligne(Ui.Principal("Ouvrir l'éditeur PDF", delegate { Lancer(false); }), Ui.Simple("Ouvrir dans une fenêtre à part", delegate { Lancer(true); })));
             etat.Text = "Votre éditeur PDF Editor Pro.";
             Montrer(new Panel(), false, "Modifier le texte et les images, ajouter une formule ou une signature,\nréordonner, tourner, extraire ou insérer des pages.\n\nVos PDF restent sur ce PC.\nLaissez « Mes outils PC » ouvert pendant que vous travaillez dans l'éditeur.");
-            Cadre.Dock = DockStyle.Fill; Cadre.Visible = false; Cadre.BackColor = Color.White;
+            Cadre.Dock = DockStyle.Fill; Cadre.Visible = false; Cadre.BackColor = Ui.Carte;
             bandeau.Dock = DockStyle.Top; bandeau.Height = Ui.P(40); bandeau.BackColor = Ui.Fond;
             titre.AutoSize = true; titre.UseMnemonic = false; titre.Text = Nom; titre.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
             cacher = Ui.Simple("Cacher le menu", delegate { AfficherMenu(!menu); }); apart = Ui.Simple("Ouvrir dans une fenêtre à part", delegate { Lancer(true); });
@@ -3981,6 +4750,12 @@ document.currentScript.remove()})()</script>";
             apart.Location = new Point(bandeau.Width - a.Width - Ui.P(10), (h - a.Height) / 2); cacher.Location = new Point(apart.Left - c.Width - Ui.P(8), (h - c.Height) / 2);
             titre.Location = new Point(Ui.P(14), (h - titre.PreferredSize.Height) / 2);
         }
+        // Changement de mode : tout prend les nouvelles couleurs sans refermer le PDF ouvert.
+        public void Teindre()
+        {
+            BackColor = bandeau.BackColor = Ui.Fond; ForeColor = titre.ForeColor = Ui.Encre; Cadre.BackColor = zone.BackColor = vide.BackColor = Ui.Carte; etat.ForeColor = Ui.Gris; titre.BackColor = Ui.Fond; foreach (Button b in Boutons(this)) { b.BackColor = b.Text == "Ouvrir l'éditeur PDF" ? Ui.Lagon : Ui.Carte; b.ForeColor = b.Text == "Ouvrir l'éditeur PDF" ? Ui.Blanc : Ui.Encre; } foreach (EnTete t in Controls[0].Controls.OfType<EnTete>()) t.BackColor = Ui.Fond; Invalidate(true);
+        }
+        static IEnumerable<Button> Boutons(Control c) { return c.Controls.OfType<Button>().Concat(c.Controls.Cast<Control>().SelectMany(x => Boutons(x))); }
         public void AfficherMenu(bool oui) { menu = oui; cacher.Text = oui ? "Cacher le menu" : "Afficher le menu"; Menu(oui); Placer(); }
 
         // Un clic dans le menu suffit : l'éditeur s'ouvre directement.
@@ -4075,6 +4850,13 @@ document.currentScript.remove()})()</script>";
             return "Dernière : " + (j <= 0 ? "aujourd'hui" : j == 1 ? "hier" : "il y a " + j + " jours");
         }
 
+        // Rappel réglé par l'utilisateur, en jours. 0 : aucun. Sans première sauvegarde, jamais de rappel.
+        public static int Rappel { get { int j; return int.TryParse(Reglages.Get("sauvegarde.rappel"), out j) ? j : 0; } set { Reglages.Set("sauvegarde.rappel", value.ToString()); } }
+        public static string Rappeler()
+        {
+            DateTime? d = Derniere; int r = Rappel; if (r <= 0 || !d.HasValue) return null; int j = (DateTime.Today - d.Value.Date).Days; return j < r ? null : "Votre dernière sauvegarde date de " + j + " jours. Branchez votre disque, puis cliquez sur « Sauvegarder ».";
+        }
+
         public static string Racine(string but) { return Path.Combine(but, "Sauvegarde de " + Environment.MachineName); }
         static string Identifiant { get { string i = Reglages.Get("sauvegarde.id"); if (i.Length == 0) Reglages.Set("sauvegarde.id", i = Guid.NewGuid().ToString("N")); return i; } }
         static bool EstLeBon(string but) { try { string f = Path.Combine(Racine(but), Repere); return File.Exists(f) && File.ReadAllText(f).Contains(Identifiant); } catch (Exception) { return false; } }
@@ -4155,6 +4937,37 @@ document.currentScript.remove()})()</script>";
             return r;
         }
 
+        // ------------------------------------------------------------ Récupérer
+
+        // Tout ce que contient la sauvegarde, versions remplacées comprises. Marche aussi sur un autre PC : il suffit d'y brancher le disque.
+        public static List<ARecuperer> Lister(string but, Suivi s)
+        {
+            List<ARecuperer> r = new List<ARecuperer>(); Dictionary<string, string> origines = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); foreach (string x in Reglages.Get("sauvegarde.noms").Split('|')) { string[] p = x.Split('*'); if (p.Length == 2) origines[p[1]] = p[0]; }
+            string moi = Racine(Parcours.Propre(but)); foreach (string racine in Directory.GetDirectories(but, "Sauvegarde de *"))
+            {
+                bool ici = Parcours.Propre(racine).Equals(moi, StringComparison.OrdinalIgnoreCase); foreach (string copie in Directory.GetDirectories(racine))
+                {
+                    string o; if (!ici || !origines.TryGetValue(Path.GetFileName(copie), out o)) o = null; string anciens = Path.Combine(copie, MoteurComparer.DossierAnciens); Parcours p = new Parcours(); p.IgnorerProjets = false; p.Garder = delegate(Fichier f) { return !f.Nom.EndsWith(".copie-en-cours"); };
+                    foreach (Fichier f in p.Lire(new[] { copie }, s))
+                    {
+                        ARecuperer a = new ARecuperer { F = f }; string rel; if (Parcours.EstDans(f.Chemin, anciens))
+                        {
+                            rel = f.Chemin.Substring(anciens.Length).TrimStart('\\', '/'); int i = rel.IndexOfAny(new[] { '\\', '/' }); DateTime d; if (i < 0) continue; if (DateTime.TryParseExact(rel.Substring(0, i), "yyyy-MM-dd HH'h'mm'm'ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out d)) a.Remplace = d; else a.Remplace = f.Modifie; rel = rel.Substring(i + 1);
+                        }
+                        else rel = f.Chemin.Substring(copie.Length).TrimStart('\\', '/');
+                        a.Ou = Path.Combine(ici ? Path.GetFileName(copie) : Path.GetFileName(racine).Substring(14) + ", " + Path.GetFileName(copie), Path.GetDirectoryName(rel) ?? ""); if (o != null) { a.Origine = Path.Combine(o, rel); a.Perdu = !File.Exists(a.Origine); } r.Add(a);
+                    }
+                }
+            }
+            return r.OrderBy(a => a.F.Nom, StringComparer.CurrentCultureIgnoreCase).ThenBy(a => a.Ou, StringComparer.CurrentCultureIgnoreCase).ThenByDescending(a => a.Remplace ?? DateTime.MaxValue).ToList();
+        }
+        // Rien n'est jamais écrasé : si un fichier du même nom est déjà là, la copie prend un autre nom.
+        public static string Remettre(ARecuperer a, string dossier)
+        {
+            string but = dossier == null ? a.Origine : Path.Combine(dossier, a.F.Nom); if (File.Exists(but)) { if (Contenu.Identiques(but, a.F.Chemin, new Suivi())) return but; but = Contenu.NomLibre(Path.Combine(Path.GetDirectoryName(but), Path.GetFileNameWithoutExtension(but) + " (récupéré)" + Path.GetExtension(but))); }
+            Directory.CreateDirectory(Path.GetDirectoryName(but)); File.Copy(a.F.Chemin, but, false); a.Perdu = false; return but;
+        }
+
         public static BilanCopie Copier(PlanSauvegarde plan, Suivi s)
         {
             BilanCopie r = new BilanCopie(); long total = Math.Max(1, plan.Octets);
@@ -4180,6 +4993,43 @@ document.currentScript.remove()})()</script>";
         }
     }
 
+    public class ARecuperer { public Fichier F; public string Ou, Origine; public DateTime? Remplace; public bool Perdu; }
+
+    public class FenetreRecuperer : Dialogue
+    {
+        public readonly TextBox Mots = new TextBox(); public readonly CheckBox Perdus = new Coche(); public readonly DataGridView Liste; readonly PanneauVide vide = new PanneauVide(); readonly Label compte = new Label(); public List<ARecuperer> Tout; readonly Suivi suivi = new Suivi(); bool ferme;
+
+        public FenetreRecuperer(string but) : base("Récupérer un fichier", 900, 580)
+        {
+            FormBorderStyle = FormBorderStyle.Sizable; MinimumSize = new Size(Ui.P(700), Ui.P(420)); suivi.DoitArreter = delegate { return ferme; }; FormClosed += delegate { ferme = true; };
+            TableLayoutPanel t = new Tableau(); t.Dock = DockStyle.Fill; t.ColumnCount = 1; t.RowCount = 4; t.Padding = new Padding(Ui.P(16), Ui.P(14), Ui.P(16), Ui.P(12)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); foreach (int h in new[] { 52, 34 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, Ui.P(h))); t.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); t.RowStyles.Add(new RowStyle(SizeType.Absolute, Ui.P(48)));
+            Mots.Font = new Font("Segoe UI", 12f); Cadre c = new Cadre(Mots, Ui.P(44)) { Icone = "recherche", Margin = new Padding(0, 0, 0, Ui.P(8)), Dock = DockStyle.Fill }; t.Controls.Add(c, 0, 0); Mots.TextChanged += delegate { Filtrer(); }; if (Natif.SousWindows) Mots.HandleCreated += delegate { Natif.Invite(Mots.Handle, "Une partie du nom du fichier ou du dossier"); };
+            Perdus.Text = "seulement ce qui n'est plus sur ce PC"; Perdus.AutoSize = true; Perdus.CheckedChanged += delegate { Filtrer(); }; t.Controls.Add(Perdus, 0, 1); CarteRonde z = new CarteRonde { Dock = DockStyle.Fill, Padding = new Padding(Ui.P(10)), Margin = new Padding(0, 0, 0, Ui.P(8)) }; t.Controls.Add(z, 0, 2);
+            Liste = Ui.Grille(false, "", new Colonne("Fichier", 100, 0, false), new Colonne("Version", 0, 180, false), new Colonne("Taille", 0, 80, true), new Colonne("Modifié le", 0, 130, true)); Liste.MultiSelect = true; Liste.RowTemplate.Height = Ui.P(48); Atout a = new Atout(Liste, delegate(object o) { return ((ARecuperer)o).F.Chemin; }, 0, true, null); a.Deux = true; a.Dessous = delegate(object o) { return ((ARecuperer)o).Ou; }; Liste.Visible = false; Liste.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) Ui.OuvrirFichier(this, ((ARecuperer)Liste.Rows[e.RowIndex].Tag).F.Chemin, false); };
+            vide.Dock = DockStyle.Fill; vide.Icone = "sauver"; vide.Famille = 2; vide.Text = "Lecture de la sauvegarde..."; z.Controls.Add(Liste); z.Controls.Add(vide);
+            Rangee r = Ui.Ligne(Ui.Principal("Remettre à sa place", delegate { Rendre(null); }), Ui.Simple("Copier ailleurs...", delegate { if (Choisis().Count == 0) { Ui.Dire(this, "Cliquez d'abord sur un fichier de la liste."); return; } string d = Ui.DemanderDossier(this, "Où copier ?", Lieux.Bureau); if (d != null) Rendre(d); }), Ui.Simple("Ouvrir", delegate { ARecuperer x = Choisis().FirstOrDefault(); Ui.OuvrirFichier(this, x == null ? null : x.F.Chemin, false); }), compte); r.Dock = DockStyle.Fill; t.Controls.Add(r, 0, 3);
+            compte.AutoSize = true; compte.UseMnemonic = false; compte.ForeColor = Ui.Gris; compte.Margin = new Padding(Ui.P(10), 0, 0, 0); Controls.Add(t);
+            Shown += delegate
+            {
+                ThreadPool.QueueUserWorkItem(delegate { List<ARecuperer> l = null; string e = null; try { l = MoteurSauvegarde.Lister(but, suivi); } catch (Arret) { return; } catch (Exception x) { e = x.Message; } try { if (!ferme) BeginInvoke(new Action(delegate { if (l == null) vide.Text = "La sauvegarde n'a pas pu être lue : " + e; else { Tout = l; Filtrer(); Mots.Focus(); } })); } catch (InvalidOperationException) { } });
+            };
+        }
+        List<ARecuperer> Choisis() { return Liste.SelectedRows.Cast<DataGridViewRow>().Select(x => (ARecuperer)x.Tag).ToList(); }
+        public void Filtrer()
+        {
+            if (Tout == null) return; string[] m = Lecteur.Aplatir(Mots.Text).Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries); List<ARecuperer> l = Tout.Where(a => (!Perdus.Checked || a.Perdu) && (m.Length == 0 || m.All(x => Lecteur.Aplatir(a.F.Nom + " " + a.Ou).Contains(x)))).ToList(); Liste.Rows.Clear();
+            Liste.Rows.AddRange(l.Take(1000).Select(a => { DataGridViewRow r = Ui.Rang(Liste, a, a.F.Nom, a.Remplace.HasValue ? "celle d'avant le " + Format.Date(a.Remplace.Value) : a.Perdu ? "n'est plus sur ce PC" : "la dernière copie", Format.Taille(a.F.Taille), Format.DateHeure(a.F.Modifie)); r.Cells[1].Style.ForeColor = a.Perdu ? Ui.Corail : Ui.Gris; return r; }).ToArray());
+            Liste.Visible = l.Count > 0; vide.Visible = l.Count == 0; vide.Text = Tout.Count == 0 ? "La sauvegarde est vide." : Perdus.Checked && m.Length == 0 ? "Tout ce qui a été sauvegardé est encore sur ce PC." : "Rien de ce nom dans la sauvegarde."; Liste.ClearSelection(); compte.Text = l.Count == 0 ? "" : Format.Pluriel(l.Count, "fichier", "fichiers") + (l.Count > 1000 ? ", les 1 000 premiers sont affichés" : "");
+        }
+        public void Rendre(string dossier)
+        {
+            List<ARecuperer> l = Choisis(); if (l.Count == 0) { Ui.Dire(this, "Cliquez d'abord sur un fichier de la liste. Avec la touche Ctrl, vous pouvez en choisir plusieurs."); return; }
+            if (dossier == null && l.Any(a => a.Origine == null)) { Ui.Dire(this, "Cette sauvegarde vient d'un autre PC : je ne connais pas la place d'origine. Utilisez « Copier ailleurs... »."); return; }
+            List<string> faits = new List<string>(), rates = new List<string>(); foreach (ARecuperer a in l) try { faits.Add(MoteurSauvegarde.Remettre(a, dossier)); } catch (Exception e) { rates.Add(a.F.Nom + " : " + e.Message); }
+            Ui.Dire(this, (faits.Count == 0 ? "Aucun fichier récupéré." : Format.Pluriel(faits.Count, "fichier récupéré", "fichiers récupérés") + " :\n\n" + string.Join("\n", faits.Take(8).Select(x => Format.CourtChemin(x, 90)).ToArray()) + (faits.Count > 8 ? "\n..." : "")) + (rates.Count > 0 ? "\n\nNon récupéré :\n" + string.Join("\n", rates.Take(8).ToArray()) : "")); Filtrer();
+        }
+    }
+
     public class PageSauvegarde : Page
     {
         public override string Nom { get { return "Sauvegarde"; } }
@@ -4193,11 +5043,20 @@ document.currentScript.remove()})()</script>";
             haut.Controls.Add(Ui.Ligne(Ui.Principal("Sauvegarder maintenant", delegate { Lancer(); }), Ui.Simple("Ajouter un dossier...", delegate { string d = Ui.DemanderDossier(FindForm(), "Choisissez un dossier à sauvegarder", ""); if (d != null) Ajouter(d); }),
                 Ui.Simple("Retirer le dossier choisi", delegate { string d = Ui.Choisi(Liste) as string; if (d == null) { Ui.Dire(this, "Cliquez d'abord sur un dossier de la liste."); return; } Dossiers.Remove(d); Garder(); }),
                 Ui.Simple("Ouvrir la sauvegarde", delegate { string b = Localiser(); if (b == null || !Directory.Exists(MoteurSauvegarde.Racine(b))) Ui.Dire(this, "Il n'y a pas encore de sauvegarde, ou le disque n'est pas branché."); else Ui.Ouvrir(this, MoteurSauvegarde.Racine(b), ""); })));
+            int[] jours = { 0, 7, 15, 30 }; Rappel.Items.AddRange(new object[] { "jamais", "après 7 jours", "après 15 jours", "après un mois" }); Rappel.Width = Ui.P(160); Rappel.SelectedIndex = Math.Max(0, Array.IndexOf(jours, MoteurSauvegarde.Rappel)); Rappel.SelectedIndexChanged += delegate { MoteurSauvegarde.Rappel = jours[Rappel.SelectedIndex]; etat.Text = Rappel.SelectedIndex == 0 ? "Aucun rappel." : "Le rappel s'affichera sur l'accueil du programme" + (MoteurSauvegarde.Derniere.HasValue ? "." : ", une fois la première sauvegarde faite."); };
+            haut.Controls.Add(Ui.Ligne(Ui.Texte("Me rappeler de sauvegarder :"), Rappel, Ui.Simple("Récupérer un fichier...", delegate { Recuperer(); })));
             etat.Text = "Seuls les fichiers nouveaux ou modifiés sont copiés. Rien n'est jamais supprimé, ni sur le PC, ni dans la sauvegarde.";
             Liste = Ui.Grille(false, "", new Colonne("Dossiers à sauvegarder", 55, 0, false), new Colonne("État", 45, 0, false));
             zone.Controls.Add(Liste); Afficher();
         }
 
+        public readonly ComboBox Rappel = new Deroulante();
+        public override void Deposer(string[] f) { if (!f.Any(Directory.Exists)) { Proposer(f); return; } foreach (string d in f.Where(Directory.Exists)) Ajouter(d); }
+        void Recuperer()
+        {
+            string b = Localiser(); if (b == null || Directory.GetDirectories(b, "Sauvegarde de *").Length == 0) { Ui.Dire(this, But.Chemin.Length == 0 ? "Choisissez d'abord le disque de sauvegarde, en haut, avec « Parcourir... »." : "Aucune sauvegarde n'a été trouvée sur ce disque. Vérifiez qu'il est branché et que c'est le bon."); return; }
+            using (FenetreRecuperer f = new FenetreRecuperer(b)) f.ShowDialog(this);
+        }
         string Localiser() { return But.Chemin.Length == 0 ? null : MoteurSauvegarde.Trouver(But.Chemin, MoteurSauvegarde.Disques()); }
         void Garder() { MoteurSauvegarde.Dossiers = Dossiers; plan = null; Afficher(); }
         public void Ajouter(string d)
@@ -4403,7 +5262,7 @@ document.currentScript.remove()})()</script>";
     {
         public override string Nom { get { return "Comparer deux versions d'un document"; } }
         public override string Resume { get { return "Ce qui a changé entre deux Word ou PDF"; } }
-        public readonly CaseFichier Ancien, Nouveau; readonly CheckBox tout = new CheckBox(); public readonly RichTextBox Texte = new RichTextBox(); public ResultatVersions Resultat;
+        public readonly CaseFichier Ancien, Nouveau; readonly CheckBox tout = new Coche(); public readonly RichTextBox Texte = new RichTextBox(); public ResultatVersions Resultat;
 
         public PageVersions()
         {
@@ -4413,10 +5272,11 @@ document.currentScript.remove()})()</script>";
             haut.Controls.Add(Ancien); haut.Controls.Add(Nouveau);
             haut.Controls.Add(Ui.Ligne(Ui.Principal("Comparer", delegate { Lancer(); }), Ui.Simple("Échanger les deux", delegate { string t = Ancien.Case.Text; Ancien.Case.Text = Nouveau.Case.Text; Nouveau.Case.Text = t; }), tout));
             etat.Text = "Seul le texte est comparé, pas les images ni la mise en page.";
-            Texte.Dock = DockStyle.Fill; Texte.ReadOnly = true; Texte.BorderStyle = BorderStyle.None; Texte.BackColor = Color.White; Texte.Font = new Font("Segoe UI", 10.5f); Texte.DetectUrls = false; Texte.ScrollBars = RichTextBoxScrollBars.Vertical;
+            Texte.Dock = DockStyle.Fill; Texte.ReadOnly = true; Texte.BorderStyle = BorderStyle.None; Texte.BackColor = Ui.Carte; Texte.ForeColor = Ui.Encre; Theme.Barres(Texte); Texte.Font = new Font("Segoe UI", 10.5f); Texte.DetectUrls = false; Texte.ScrollBars = RichTextBoxScrollBars.Vertical;
             zone.Controls.Add(Texte); Montrer(Texte, false, "Choisissez les deux versions (ou glissez-les dans les cases), puis cliquez sur « Comparer ».\n\nEn vert : ajouté. En rouge barré : supprimé.");
         }
         protected override void Interrompu() { Montrer(Texte, false, "Comparaison non terminée."); }
+        public override void Deposer(string[] f) { if (f.Any(Directory.Exists)) { Proposer(f); return; } if (f.Length > 1) { string[] o = f.OrderBy(File.GetLastWriteTime).ToArray(); Ancien.Case.Text = o[0]; Nouveau.Case.Text = o[o.Length - 1]; Lancer(); } else if (Ancien.Chemin.Length == 0) Ancien.Case.Text = f[0]; else Nouveau.Case.Text = f[0]; }
 
         public void Lancer()
         {
@@ -4440,10 +5300,10 @@ document.currentScript.remove()})()</script>";
             Texte.Clear(); Font normal = Texte.Font, gras = new Font(normal, FontStyle.Bold), barre = new Font(normal, FontStyle.Strikeout), petit = new Font(normal.FontFamily, 9f, FontStyle.Bold);
             foreach (Changement c in l)
             {
-                if (c.Sorte != Sorte.Pareil) Ecrire((c.Sorte == Sorte.Modifie ? "Modifié" : c.Sorte == Sorte.Ajoute ? "Ajouté" : "Supprimé") + (c.Ou.Length > 0 ? ", " + c.Ou.ToLowerInvariant() + (c.Sorte == Sorte.Supprime ? " de l'ancienne version" : "") : "") + "\n", Ui.Lagon, petit, Color.White);
+                if (c.Sorte != Sorte.Pareil) Ecrire((c.Sorte == Sorte.Modifie ? "Modifié" : c.Sorte == Sorte.Ajoute ? "Ajouté" : "Supprimé") + (c.Ou.Length > 0 ? ", " + c.Ou.ToLowerInvariant() + (c.Sorte == Sorte.Supprime ? " de l'ancienne version" : "") : "") + "\n", Ui.Lagon, petit, Ui.Carte);
                 foreach (Bout b in c.Bouts)
-                    if (b.Sorte == Sorte.Ajoute) Ecrire(b.Texte, Color.FromArgb(16, 84, 40), gras, Color.FromArgb(209, 240, 214)); else if (b.Sorte == Sorte.Supprime) Ecrire(b.Texte, Color.FromArgb(150, 32, 24), barre, Color.FromArgb(252, 224, 220)); else Ecrire(b.Texte, c.Sorte == Sorte.Pareil ? Ui.Gris : Ui.Encre, normal, Color.White);
-                Ecrire(c.Sorte == Sorte.Pareil ? "\n" : "\n\n", Ui.Encre, normal, Color.White);
+                    if (b.Sorte == Sorte.Ajoute) Ecrire(b.Texte, Theme.Nuit ? Color.FromArgb(150, 232, 176) : Color.FromArgb(16, 84, 40), gras, Theme.Nuit ? Color.FromArgb(22, 66, 44) : Color.FromArgb(209, 240, 214)); else if (b.Sorte == Sorte.Supprime) Ecrire(b.Texte, Theme.Nuit ? Color.FromArgb(255, 176, 166) : Color.FromArgb(150, 32, 24), barre, Theme.Nuit ? Color.FromArgb(84, 34, 34) : Color.FromArgb(252, 224, 220)); else Ecrire(b.Texte, c.Sorte == Sorte.Pareil ? Ui.Gris : Ui.Encre, normal, Ui.Carte);
+                Ecrire(c.Sorte == Sorte.Pareil ? "\n" : "\n\n", Ui.Encre, normal, Ui.Carte);
             }
             Texte.SelectionStart = 0; Texte.SelectionLength = 0; Texte.ScrollToCaret();
         }
@@ -4548,7 +5408,7 @@ document.currentScript.remove()})()</script>";
         readonly NumericUpDown depart = new NumericUpDown(); public readonly DataGridView Liste; readonly Button renommer, annuler; public List<ARenommer> Fichiers = new List<ARenommer>(); bool muet;
 
         static TextBox Case(int l) { TextBox t = new TextBox(); t.Width = Ui.P(l); t.Margin = new Padding(0, Ui.P(4), Ui.P(12), Ui.P(4)); return t; }
-        static ComboBox Choix(int l, params string[] v) { ComboBox c = new ComboBox(); c.DropDownStyle = ComboBoxStyle.DropDownList; c.Width = Ui.P(l); c.Margin = new Padding(0, Ui.P(3), Ui.P(12), Ui.P(4)); c.Items.AddRange(v); c.SelectedIndex = 0; return c; }
+        static ComboBox Choix(int l, params string[] v) { ComboBox c = new Deroulante(); c.DropDownStyle = ComboBoxStyle.DropDownList; c.Width = Ui.P(l); c.Margin = new Padding(0, Ui.P(3), Ui.P(12), Ui.P(4)); c.Items.AddRange(v); c.SelectedIndex = 0; return c; }
         static Label Etiquette(string t) { Label l = Ui.Texte(t); l.AutoSize = false; l.Size = new Size(Ui.P(140), Ui.P(22)); return l; }
 
         public PageRenommer()
@@ -4557,7 +5417,7 @@ document.currentScript.remove()})()</script>";
                 Ui.Simple("Ajouter un dossier...", delegate { string d = Ui.DemanderDossier(FindForm(), "Choisissez le dossier dont les fichiers sont à renommer", ""); if (d != null) Ajouter(new[] { d }); }),
                 Ui.Simple("Retirer de la liste", delegate { ARenommer a = Ui.Choisi(Liste) as ARenommer; if (a == null) Ui.Dire(this, "Cliquez d'abord sur un fichier de la liste."); else { Fichiers.Remove(a); Actualiser(); } }),
                 Ui.Simple("Tout recommencer", delegate { Fichiers.Clear(); Neutre(); })));
-            depart.Minimum = 0; depart.Maximum = 99999; depart.Value = 1; depart.Width = Ui.P(70); depart.Margin = new Padding(0, Ui.P(4), Ui.P(12), 0);
+            depart.Minimum = 0; depart.Maximum = 99999; depart.Value = 1; depart.Width = Ui.P(70); depart.BackColor = Ui.Champ; depart.ForeColor = Ui.Encre; depart.BorderStyle = BorderStyle.FixedSingle; depart.Margin = new Padding(0, Ui.P(4), Ui.P(12), 0);
             haut.Controls.Add(Ui.Ligne(Etiquette("Remplacer"), Chercher, Ui.Texte("par"), Remplacer));
             haut.Controls.Add(Ui.Ligne(Etiquette("Ajouter devant"), Devant, Ui.Texte("et derrière"), Derriere));
             haut.Controls.Add(Ui.Ligne(Etiquette("Même nom pour tous"), Tous, Ui.Texte("Lettres"), Casse));
@@ -4577,9 +5437,10 @@ document.currentScript.remove()})()</script>";
                 c.AllowDrop = true; c.DragEnter += delegate(object s, DragEventArgs e) { e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; };
                 c.DragDrop += delegate(object s, DragEventArgs e) { string[] f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null) Ajouter(f); };
             }
-            zone.Controls.Add(Liste);
+            zone.Controls.Add(Liste); Enrichir(Liste, 0, false, delegate(object o) { return o is ARenommer ? ((ARenommer)o).Chemin : null; });
             annuler = Ui.Simple("Annuler le dernier renommage", delegate { Annuler(); }); renommer = Ui.Principal("Renommer", delegate { Renommer(); }); boutonsBas.Controls.Add(annuler); boutonsBas.Controls.Add(renommer); Actualiser();
         }
+        public override void Deposer(string[] f) { Ajouter(f); }
         public override void Ouverture() { annuler.Enabled = MoteurRenommer.DernierJournal() != null; }
 
         void Modifier(int i) { ARenommer a = Liste.Rows[i].Tag as ARenommer; if (a == null) return; Liste.Rows[i].Cells[1].Value = a.Nouveau; Liste.CurrentCell = Liste.Rows[i].Cells[1]; Liste.BeginEdit(true); }
@@ -4867,7 +5728,7 @@ document.currentScript.remove()})()</script>";
     {
         public override string Nom { get { return "Regrouper par mot commun"; } }
         public override string Resume { get { return "Un dossier par mot"; } }
-        public readonly CaseDossier Source; readonly CheckBox sous = new CheckBox(); public readonly CheckBox Ranges = new CheckBox(); public readonly TextBox Filtre = new TextBox(); public readonly DataGridView Mots, Fichiers; public readonly ComboBox Dans = new ComboBox();
+        public readonly CaseDossier Source; readonly CheckBox sous = new Coche(); public readonly CheckBox Ranges = new Coche(); public readonly TextBox Filtre = new TextBox(); public readonly DataGridView Mots, Fichiers; public readonly ComboBox Dans = new Deroulante(true);
         readonly SplitContainer partage = new SplitContainer(); readonly Button creer, annuler; public List<MotCommun> Listes = new List<MotCommun>();
         List<Fichier> tous; List<string> sousDossiers = new List<string>(); string dossier; Fichier depart; readonly HashSet<string> finis = new HashSet<string>(); readonly HashSet<Fichier> refuses = new HashSet<Fichier>(); bool muet;
 
@@ -4885,6 +5746,7 @@ document.currentScript.remove()})()</script>";
             etat.Text = "Les fichiers sont rassemblés d'après les mots de leur nom. Rien ne bouge avant votre clic en bas à droite.";
             Mots = Ui.Grille(false, "", new Colonne("Mot commun", 100, 0, false), new Colonne("Fichiers", 0, 70, true), new Colonne("Taille", 0, 80, true)); Mots.MultiSelect = true;
             Fichiers = Ui.Grille(true, "Prendre", new Colonne("Fichier", 45, 0, false), new Colonne("Dossier actuel", 30, 0, false), new Colonne("Aussi dans", 25, 0, false), new Colonne("Taille", 0, 80, true));
+            Enrichir(Mots, 0, true, null); Enrichir(Fichiers, 1, true, delegate(object o) { return o is Fichier ? ((Fichier)o).Chemin : null; });
             Mots.SelectionChanged += delegate { if (!muet) AfficherFichiers(); };
             Fichiers.CellClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0 && e.ColumnIndex == 0) Basculer(e.RowIndex); };
             Fichiers.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e) { Fichier f = Ui.Choisi(Fichiers) as Fichier; if (e.RowIndex >= 0 && e.ColumnIndex > 0 && f != null) Ui.OuvrirFichier(this, f.Chemin, false); };
@@ -4893,10 +5755,11 @@ document.currentScript.remove()})()</script>";
             Rangee choix = Ui.Ligne(Ui.Texte("Ranger dans le dossier :"), Dans, Ui.Simple("Un autre endroit...", delegate { string d = Ui.DemanderDossier(FindForm(), "Choisissez le dossier où ranger ces fichiers", dossier); if (d != null) Dans.Text = Relatif(d); })); choix.Margin = new Padding(Ui.P(8), 0, 0, Ui.P(4));
             TableLayoutPanel droite = new Tableau(); droite.Dock = DockStyle.Fill; droite.ColumnCount = 1; droite.RowCount = 2; droite.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); droite.RowStyles.Add(new RowStyle(SizeType.AutoSize)); droite.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             droite.Controls.Add(choix, 0, 0); droite.Controls.Add(Fichiers, 0, 1); Ui.Regler(droite, 0, choix);
-            partage.Dock = DockStyle.Fill; partage.Orientation = Orientation.Vertical; partage.BackColor = Ui.LagonClair; partage.SplitterWidth = Ui.P(5); partage.Panel1.BackColor = partage.Panel2.BackColor = Color.White; partage.Panel1.Controls.Add(Mots); partage.Panel2.Controls.Add(droite);
+            partage.Dock = DockStyle.Fill; partage.Orientation = Orientation.Vertical; partage.BackColor = Ui.LagonClair; partage.SplitterWidth = Ui.P(5); partage.Panel1.BackColor = partage.Panel2.BackColor = Ui.Carte; partage.Panel1.Controls.Add(Mots); partage.Panel2.Controls.Add(droite);
             zone.Controls.Add(partage);
             annuler = Ui.Simple("Annuler le dernier regroupement", delegate { Annuler(); }); creer = Ui.Principal("Créer le dossier", delegate { Creer(); }); boutonsBas.Controls.Add(annuler); boutonsBas.Controls.Add(creer); Vider();
         }
+        public override void Deposer(string[] f) { if (f.Length == 1 && File.Exists(f[0])) Lancer(f[0]); else { Source.Case.Text = Dossier(f); Lancer(null); } }
         public override void Ouverture() { annuler.Enabled = MoteurRegrouper.DernierJournal() != null; }
         // Avec la touche Ctrl, on peut choisir plusieurs mots d'une même famille.
         public List<MotCommun> Choisis { get { return Mots.Rows.Cast<DataGridViewRow>().Where(r => r.Selected).Select(r => (MotCommun)r.Tag).ToList(); } }
@@ -5033,7 +5896,7 @@ document.currentScript.remove()})()</script>";
             Label l = new Label(); l.UseMnemonic = false; l.Text = "Ces mots ne donneront jamais une liste ni un dossier. Ajoutez, corrigez ou effacez ce que vous voulez, avec un espace ou un retour à la ligne entre les mots.\n\nLes symboles (+, _, -, parenthèses...) et les nombres sont toujours ignorés."; l.Dock = DockStyle.Top; l.Height = Ui.P(108); l.Padding = new Padding(Ui.P(16), Ui.P(14), Ui.P(16), 0);
             Panel z = new Panel(); z.Dock = DockStyle.Fill; z.Padding = new Padding(Ui.P(16), 0, Ui.P(16), Ui.P(10)); Texte.Multiline = true; Texte.WordWrap = true; Texte.ScrollBars = ScrollBars.Vertical; Texte.Dock = DockStyle.Fill; Texte.AcceptsReturn = true; Texte.MaxLength = 200000; Remplir(Exclusions.Lire()); z.Controls.Add(Texte);
             Panel b = new Panel(); b.Dock = DockStyle.Bottom; b.Height = Ui.P(52); Rangee r = Ui.Ligne(Ui.Principal("Enregistrer", delegate { DialogResult = DialogResult.OK; }), Ui.Simple("Annuler", delegate { DialogResult = DialogResult.Cancel; }), Ui.Simple("Remettre la liste de départ", delegate { Remplir(Exclusions.Decouper(Exclusions.Depart)); })); r.Dock = DockStyle.Fill; b.Padding = new Padding(Ui.P(16), 0, Ui.P(16), 0); b.Controls.Add(r);
-            Controls.Add(z); Controls.Add(l); Controls.Add(b); Shown += delegate { Texte.SelectionStart = 0; Texte.SelectionLength = 0; };
+            Controls.Add(z); Controls.Add(l); Controls.Add(b); Texte.BackColor = Ui.Champ; Texte.ForeColor = Ui.Encre; Theme.Barres(Texte); HandleCreated += delegate { Theme.Titre(this); }; Shown += delegate { Texte.SelectionStart = 0; Texte.SelectionLength = 0; };
         }
         void Remplir(List<string> l) { Texte.Text = string.Join(" ", l.ToArray()); }
     }
@@ -5060,7 +5923,7 @@ document.currentScript.remove()})()</script>";
         public override string Resume { get { return "Effacer les traces du programme"; } }
         public readonly CheckBox Histo, Textes, Sauve, Exclus, Garder, GarderPdf, Signature; public Action Oublier = delegate { }; public Func<bool> ToutLibre = delegate { return true; };
 
-        static CheckBox Coche(string t, bool oui) { CheckBox c = new CheckBox(); c.Text = t; c.AutoSize = true; c.Checked = oui; c.UseMnemonic = false; c.Margin = new Padding(0, Ui.P(3), 0, Ui.P(3)); return c; }
+        static CheckBox Coche(string t, bool oui) { CheckBox c = new Coche(); c.Text = t; c.AutoSize = true; c.Checked = oui; c.UseMnemonic = false; c.Margin = new Padding(0, Ui.P(3), 0, Ui.P(3)); return c; }
         static Label Bloc(string t, bool gras) { Label l = Ui.Texte(t); l.AutoSize = false; l.MaximumSize = new Size(Ui.P(820), 0); l.Margin = new Padding(0, gras ? Ui.P(14) : Ui.P(2), 0, Ui.P(4)); if (gras) l.Font = new Font("Segoe UI", 11f, FontStyle.Bold); return l; }
 
         public PageNettoyage()
@@ -5070,10 +5933,10 @@ document.currentScript.remove()})()</script>";
             GarderPdf = Coche("Garder le dernier PDF ouvert dans l'éditeur, pour le reprendre la fois suivante", ProfilEditeur.Garder); GarderPdf.CheckedChanged += delegate { ProfilEditeur.Garder = GarderPdf.Checked; };
             Signature = Coche("La signature et le dernier PDF gardés par l'éditeur PDF", false);
             Histo = Coche("L'historique qui sert à annuler (rangements, renommages, regroupements)", true); Textes = Coche("Le texte des documents lus par la recherche", true); Sauve = Coche("Les réglages de la sauvegarde (dossiers, disque, date), pas la sauvegarde elle-même", false); Exclus = Coche("Ma liste de mots exclus (elle revient à la liste de départ)", false);
-            Pile p = new Pile(); p.Dock = DockStyle.Fill; p.AutoScroll = false; p.BackColor = Color.White; p.Padding = new Padding(0);
+            Pile p = new Pile(); p.Dock = DockStyle.Fill; p.AutoScroll = false; p.BackColor = Ui.Carte; p.Padding = new Padding(0);
             Action<Control> mettre = delegate(Control c) { p.Controls.Add(Ui.Ligne(c)); };
             mettre(Bloc("À chaque fermeture du programme", true)); mettre(Bloc("L'historique, le texte lu et le dernier PDF de l'éditeur s'effacent tout seuls. Les boutons « Annuler le dernier... » marchent donc tant que le programme reste ouvert.", false)); mettre(Garder); mettre(GarderPdf);
-            mettre(Bloc("Effacer tout de suite", true)); mettre(Histo); mettre(Textes); mettre(Sauve); mettre(Exclus); mettre(Signature); mettre(Ui.Bouton("Effacer ce qui est coché", Ui.Corail, Color.White, delegate { Effacer(); }));
+            mettre(Bloc("Effacer tout de suite", true)); mettre(Histo); mettre(Textes); mettre(Sauve); mettre(Exclus); mettre(Signature); mettre(Ui.Bouton("Effacer ce qui est coché", Ui.Corail, Ui.Blanc, delegate { Effacer(); }));
             mettre(Bloc("Ce que Windows garde de son côté", true)); mettre(Bloc("Windows note lui-même les fichiers et dossiers ouverts récemment. Cliquez sur le bouton, puis, dans l'onglet « Général », cadre « Confidentialité » : décochez les cases et cliquez sur « Effacer ».", false));
             mettre(Ui.Simple("Ouvrir ce réglage de Windows", delegate { Ui.Ouvrir(this, "rundll32.exe", "shell32.dll,Options_RunDLL 0"); }));
             zone.Controls.Add(p); Montrer(p, true, "");
@@ -5181,7 +6044,7 @@ document.currentScript.remove()})()</script>";
 
         public PageMiseAJour()
         {
-            Chercher = Ui.Principal("Chercher une mise à jour", delegate { LancerRecherche(); }); Installer = Ui.Bouton("Installer la mise à jour", Ui.Corail, Color.White, delegate { LancerInstallation(); });
+            Chercher = Ui.Principal("Chercher une mise à jour", delegate { LancerRecherche(); }); Installer = Ui.Bouton("Installer la mise à jour", Ui.Corail, Ui.Blanc, delegate { LancerInstallation(); });
             Revenir = Ui.Simple("Revenir à la version d'avant", delegate { LancerRetour(); }); Installer.Visible = false; Revenir.Visible = File.Exists(MiseAJour.Precedente);
             haut.Controls.Add(Ui.Ligne(Chercher, Installer, Revenir)); boutonsBas.Controls.Add(Ui.Simple("Ouvrir la page de téléchargement", delegate { Ui.Ouvrir(this, MiseAJour.PageWeb, ""); }));
             etat.Text = "Le programme ne va sur internet que si vous le lui demandez."; Montrer(rien, false, Ici);
@@ -5355,11 +6218,12 @@ document.currentScript.remove()})()</script>";
 
         // ------------------------------------------------------------ Écriture
 
+        Func<int, int> Renumeroter;      // pour réunir plusieurs PDF
         void Serie(StringBuilder s, object o)
         {
             Nom n = o as Nom; Ref r = o as Ref; byte[] b = o as byte[]; Mot m = o as Mot; List<object> l = o as List<object>; Dictionary<string, object> d = o as Dictionary<string, object>;
             if (n != null) { s.Append('/'); foreach (char c in n.V) if (c > 32 && c < 127 && "()<>[]{}/%#".IndexOf(c) < 0) s.Append(c); else s.Append('#').Append(((int)c & 255).ToString("X2")); }
-            else if (r != null) { int g; generations.TryGetValue(r.N, out g); s.Append(r.N).Append(' ').Append(g).Append(" R"); }
+            else if (r != null) { if (Renumeroter != null) { int v = Renumeroter(r.N); s.Append(v == 0 ? "null" : v + " 0 R"); return; } int g; generations.TryGetValue(r.N, out g); s.Append(r.N).Append(' ').Append(g).Append(" R"); }
             else if (b != null) { s.Append('<'); foreach (byte x in b) s.Append(x.ToString("X2")); s.Append('>'); }
             else if (l != null) { s.Append('['); foreach (object x in l) { Serie(s, x); s.Append(' '); } s.Append(']'); }
             else if (d != null) { s.Append("<<"); foreach (KeyValuePair<string, object> k in d) { Serie(s, new Nom { V = k.Key }); s.Append(' '); Serie(s, k.Value); } s.Append(">>"); }
@@ -5628,7 +6492,7 @@ document.currentScript.remove()})()</script>";
     {
         public override string Nom { get { return "Alléger un fichier"; } }
         public override string Resume { get { return "PDF, photos, Word, PowerPoint"; } }
-        public readonly DataGridView Liste; public readonly ComboBox Force = new ComboBox(); readonly Button lancer; public List<AAlleger> Tous = new List<AAlleger>(); string racine = "";
+        public readonly DataGridView Liste; public readonly ComboBox Force = new Deroulante(); readonly Button lancer; public List<AAlleger> Tous = new List<AAlleger>(); string racine = "";
 
         public PageAlleger()
         {
@@ -5640,12 +6504,13 @@ document.currentScript.remove()})()</script>";
             Liste.CellClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0 && e.ColumnIndex == 0 && !Occupe) { AAlleger a = (AAlleger)Liste.Rows[e.RowIndex].Tag; a.Coche = !a.Coche; Liste.Rows[e.RowIndex].Cells[0].Value = a.Coche; Total(); } };
             Liste.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0 && e.ColumnIndex > 0) Ui.OuvrirFichier(this, Choisi(), false); };
             zone.Controls.Add(Liste); Montrer(Liste, false, "Un mail refusé parce que le fichier est trop lourd ? Choisissez-le, ou déposez-le ici.");
-            zone.AllowDrop = true; zone.DragEnter += delegate(object s, DragEventArgs e) { e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; }; zone.DragDrop += delegate(object s, DragEventArgs e) { string[] f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null) Recevoir(f); };
+            Enrichir(Liste, 1, true, delegate(object o) { AAlleger a = o as AAlleger; return a == null ? null : a.Sortie ?? a.F.Chemin; });
             boutonsBas.Controls.Add(Ui.Simple("Montrer la copie dans son dossier", delegate { Ui.OuvrirFichier(this, Choisi(), true); }));
-            lancer = Ui.Bouton("Alléger", Ui.Corail, Color.White, delegate { Lancer(); }); boutonsBas.Controls.Add(lancer); Total();
+            lancer = Ui.Bouton("Alléger", Ui.Corail, Ui.Blanc, delegate { Lancer(); }); boutonsBas.Controls.Add(lancer); Total();
         }
         string Choisi() { AAlleger a = Ui.Choisi(Liste) as AAlleger ?? Tous.FirstOrDefault(x => x.Sortie != null); return a == null ? null : a.Sortie ?? a.F.Chemin; }
 
+        public override void Deposer(string[] f) { Recevoir(f); }
         public void Recevoir(string[] f)
         {
             if (Occupe || f.Length == 0) return;
@@ -5810,7 +6675,7 @@ document.currentScript.remove()})()</script>";
         static int CL { get { return Ui.P(MoteurRessemblance.VL + 14); } } static int CH { get { return Ui.P(MoteurRessemblance.VH + 44); } } static int TH { get { return Ui.P(34); } }
         public PlancheContact()
         {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true); BackColor = Color.White; Dock = DockStyle.Fill;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true); BackColor = Ui.Carte; Dock = DockStyle.Fill;
             barre.Dock = DockStyle.Right; barre.ValueChanged += delegate { Invalidate(); }; Controls.Add(barre);
         }
         int Colonnes { get { return Math.Max(1, (ClientSize.Width - barre.Width - Ui.P(8)) / CL); } }
@@ -5847,8 +6712,8 @@ document.currentScript.remove()})()</script>";
         }
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics; g.Clear(Color.White); TextFormatFlags t = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
-            using (Font gras = new Font("Segoe UI", 10f, FontStyle.Bold)) using (Font petit = new Font("Segoe UI", 8.5f)) using (Font pg = new Font("Segoe UI", 8.5f, FontStyle.Bold)) using (SolidBrush clair = new SolidBrush(Ui.LagonClair)) using (SolidBrush voile = new SolidBrush(Color.FromArgb(120, 255, 255, 255)))
+            Graphics g = e.Graphics; g.Clear(Ui.Carte); TextFormatFlags t = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
+            using (Font gras = new Font("Segoe UI", 10f, FontStyle.Bold)) using (Font petit = new Font("Segoe UI", 8.5f)) using (Font pg = new Font("Segoe UI", 8.5f, FontStyle.Bold)) using (SolidBrush clair = new SolidBrush(Ui.LagonClair)) using (SolidBrush voile = new SolidBrush(Color.FromArgb(130, Ui.Carte)))
             for (int s = 0; s < series.Count; s++)
             {
                 int y = hauts[s] - barre.Value; if (y > ClientSize.Height) break; if (y + TH + (series[s].Photos.Count + Colonnes - 1) / Colonnes * CH < 0) continue;
@@ -5857,8 +6722,8 @@ document.currentScript.remove()})()</script>";
                 {
                     Rectangle c = Case(s, k); if (c.Bottom < 0 || c.Top > ClientSize.Height) continue; PhotoVue x = series[s].Photos[k]; Image i = Vignette(x); double z = Math.Min((c.Width - Ui.P(14)) / (double)i.Width, (c.Height - Ui.P(44)) / (double)i.Height);
                     int l = (int)(i.Width * z), h = (int)(i.Height * z); Rectangle d = new Rectangle(c.X + (c.Width - l) / 2, c.Y + Ui.P(4) + (c.Height - Ui.P(44) - h) / 2, l, h); g.DrawImage(i, d);
-                    Color bord = x.F.Coche ? Ui.Corail : x.Garde ? Ui.Lagon : Color.FromArgb(205, 210, 210); if (x.F.Coche) g.FillRectangle(voile, d); using (Pen p = new Pen(bord, Ui.P(x.F.Coche || x.Garde ? 3 : 1))) g.DrawRectangle(p, d);
-                    string m = x.F.Coche ? "À JETER" : x.Garde ? "LA PLUS NETTE" : x.Defaut != null ? x.Defaut : ""; if (m.Length > 0) { Size q = TextRenderer.MeasureText(m, pg); Rectangle f = new Rectangle(d.X, d.Y, q.Width + Ui.P(6), q.Height + Ui.P(4)); using (SolidBrush b = new SolidBrush(x.F.Coche ? Ui.Corail : x.Garde ? Ui.Lagon : Ui.Gris)) g.FillRectangle(b, f); TextRenderer.DrawText(g, m, pg, f, Color.White, TextFormatFlags.HorizontalCenter | t); }
+                    Color bord = x.F.Coche ? Ui.Corail : x.Garde ? Ui.Lagon : Ui.Bord; if (x.F.Coche) g.FillRectangle(voile, d); using (Pen p = new Pen(bord, Ui.P(x.F.Coche || x.Garde ? 3 : 1))) g.DrawRectangle(p, d);
+                    string m = x.F.Coche ? "À JETER" : x.Garde ? "LA PLUS NETTE" : x.Defaut != null ? x.Defaut : ""; if (m.Length > 0) { Size q = TextRenderer.MeasureText(m, pg); Rectangle f = new Rectangle(d.X, d.Y, q.Width + Ui.P(6), q.Height + Ui.P(4)); using (SolidBrush b = new SolidBrush(x.F.Coche ? Ui.Corail : x.Garde ? Ui.Lagon : Ui.Gris)) g.FillRectangle(b, f); TextRenderer.DrawText(g, m, pg, f, Ui.Blanc, TextFormatFlags.HorizontalCenter | t); }
                     TextRenderer.DrawText(g, x.F.Nom, petit, new Rectangle(c.X + Ui.P(4), c.Bottom - Ui.P(39), c.Width - Ui.P(8), Ui.P(18)), Ui.Encre, TextFormatFlags.HorizontalCenter | t); TextRenderer.DrawText(g, x.L + " x " + x.H + ", " + Format.Taille(x.F.Taille), petit, new Rectangle(c.X + Ui.P(4), c.Bottom - Ui.P(22), c.Width - Ui.P(8), Ui.P(18)), Ui.Gris, TextFormatFlags.HorizontalCenter | t);
                 }
             }
@@ -5877,12 +6742,13 @@ document.currentScript.remove()})()</script>";
             List<Lieu> l = Lieux.Personnels(); lieu = new ChoixLieu("ressemblance.lieu", l, Math.Max(0, l.FindIndex(x => x.Nom == "Images"))); haut.Controls.Add(Ui.Ligne(Ui.Texte("Où chercher :"), lieu, Ui.Principal("Chercher", delegate { Lancer(); })));
             meilleures = Ui.Bouton("Tout cocher sauf la plus nette", Ui.LagonClair, Ui.Encre, delegate { CocherSauf(); }); decocher = Ui.Simple("Tout décocher", delegate { foreach (PhotoVue x in Tous()) x.F.Coche = false; Planche.Invalidate(); Total(); });
             etat.Text = "Un clic sur une photo la marque « À jeter », un double-clic l'ouvre. Rien n'est supprimé sans votre accord."; zone.Controls.Add(Planche); Montrer(Planche, false, "Choisissez où chercher, puis cliquez sur « Chercher ».\n\nComptez environ une minute pour 1 000 photos."); Planche.Change = Total;
-            boutonsBas.Controls.Add(meilleures); boutonsBas.Controls.Add(decocher); boutonsBas.Controls.Add(Ui.Simple("Ouvrir la Corbeille", delegate { Ui.Ouvrir(this, "explorer.exe", "shell:RecycleBinFolder"); })); jeter = Ui.Bouton("Envoyer à la Corbeille", Ui.Corail, Color.White, delegate { Jeter(); }); boutonsBas.Controls.Add(jeter); Total();
+            boutonsBas.Controls.Add(meilleures); boutonsBas.Controls.Add(decocher); boutonsBas.Controls.Add(Ui.Simple("Ouvrir la Corbeille", delegate { Ui.Ouvrir(this, "explorer.exe", "shell:RecycleBinFolder"); })); jeter = Ui.Bouton("Envoyer à la Corbeille", Ui.Corail, Ui.Blanc, delegate { Jeter(); }); boutonsBas.Controls.Add(jeter); Total();
         }
         IEnumerable<PhotoVue> Tous() { return Resultat == null ? new PhotoVue[0] : Resultat.Series.SelectMany(g => g.Photos); }
         void Total() { List<PhotoVue> c = Tous().Where(x => x.F.Coche).ToList(); total.Text = c.Count == 0 ? "" : Format.Pluriel(c.Count, "photo à jeter", "photos à jeter") + ", " + Format.Taille(c.Sum(x => x.F.Taille)); Ui.Activer(jeter, c.Count > 0, Ui.Corail); bool a = Resultat != null && Resultat.Series.Count > 0; meilleures.Enabled = decocher.Enabled = a; }
         protected override void Interrompu() { Montrer(Planche, false, "Recherche arrêtée. Rien n'a été touché."); }
         public void Lancer(string dossier) { lieu.Ajouter(dossier); Lancer(); }
+        public override void Deposer(string[] f) { Lancer(Dossier(f)); }
         public void Lancer()
         {
             Lieu l = lieu.Lieu; if (Occupe || l == null) return; if (l.Dossiers.Any(Lieux.EstGoogleDrive)) { Ui.Dire(this, "Ce disque est Google Drive : tout devrait être téléchargé. Choisissez un dossier de l'ordinateur."); return; }
@@ -6101,7 +6967,7 @@ document.currentScript.remove()})()</script>";
         }
         public void Choisir(int n)
         {
-            if (Occupe) return; Choix = n; for (int i = 0; i < cas.Count; i++) { bool o = i == n; cas[i].BackColor = o ? Ui.Lagon : Color.White; cas[i].ForeColor = o ? Color.White : Ui.Encre; }
+            if (Occupe) return; Choix = n; for (int i = 0; i < cas.Count; i++) { bool o = i == n; cas[i].BackColor = o ? Ui.Lagon : Ui.Carte; cas[i].ForeColor = o ? Ui.Blanc : Ui.Encre; }
             Examiner(null);
         }
         void Examiner(string avant)
@@ -6111,9 +6977,9 @@ document.currentScript.remove()})()</script>";
         void Afficher(Examen e, string avant)
         {
             Dernier = e; Panne p = Pannes.Toutes[Choix]; Liste.Rows.Clear();
-            foreach (LigneBilan x in e.Lignes) { DataGridViewRow r = Ui.Rang(Liste, x, x.Quoi, x.Valeur, x.Avis); r.Cells[1].Style.ForeColor = r.Cells[2].Style.ForeColor = x.Niveau == 3 ? Ui.Corail : x.Niveau == 2 ? Color.FromArgb(150, 92, 0) : Ui.Lagon; if (x.Niveau >= 2) r.Cells[1].Style.Font = new Font(Liste.Font, FontStyle.Bold); Liste.Rows.Add(r); }
+            foreach (LigneBilan x in e.Lignes) { DataGridViewRow r = Ui.Rang(Liste, x, x.Quoi, x.Valeur, x.Avis); r.Cells[1].Style.ForeColor = r.Cells[2].Style.ForeColor = x.Niveau == 3 ? Ui.Corail : x.Niveau == 2 ? Ui.Attention : Ui.Lagon; if (x.Niveau >= 2) r.Cells[1].Style.Font = new Font(Liste.Font, FontStyle.Bold); Liste.Rows.Add(r); }
             Montrer(Liste, true, ""); Liste.ClearSelection(); if (e.Logiciels != null && e.Logiciels.Count > 0 && e.Logiciels[0].Bloque) Liste.Rows[0].Selected = true;
-            etat.Text = (avant == null ? "" : avant + " ") + e.Verdict; boutonsBas.Controls.Clear(); foreach (Remede x in p.Remedes) if (x.Utile(e)) { Remede y = x; boutonsBas.Controls.Add(y.Fort ? Ui.Bouton(y.Nom, Ui.Corail, Color.White, delegate { Reparer(y); }) : Ui.Simple(y.Nom, delegate { Reparer(y); })); }
+            etat.Text = (avant == null ? "" : avant + " ") + e.Verdict; boutonsBas.Controls.Clear(); foreach (Remede x in p.Remedes) if (x.Utile(e)) { Remede y = x; boutonsBas.Controls.Add(y.Fort ? Ui.Bouton(y.Nom, Ui.Corail, Ui.Blanc, delegate { Reparer(y); }) : Ui.Simple(y.Nom, delegate { Reparer(y); })); }
             boutonsBas.Controls.Add(Ui.Simple("Refaire l'examen", delegate { Examiner(null); }));
         }
         public void Reparer(Remede r)
@@ -6256,9 +7122,9 @@ document.currentScript.remove()})()</script>";
         {
             haut.Controls.Add(Ui.Ligne(Ui.Principal("Relire les réseaux", delegate { Lancer(); }))); etat.Text = "Les codes viennent de Windows. Le programme ne les enregistre pas et ne les envoie nulle part.";
             Liste = Ui.Grille(false, "", new Colonne("Réseau", 55, 0, false), new Colonne("", 45, 0, false)); Liste.SelectionChanged += delegate { Montrer1(Ui.Choisi(Liste) as ReseauWifi); };
-            droite.Dock = DockStyle.Right; droite.Width = Ui.P(380); droite.BackColor = Color.White; tout.Dock = DockStyle.Fill; tout.Controls.Add(Liste); tout.Controls.Add(droite); zone.Controls.Add(tout);
+            droite.Dock = DockStyle.Right; droite.Width = Ui.P(380); droite.BackColor = Ui.Carte; tout.Dock = DockStyle.Fill; tout.Controls.Add(Liste); tout.Controls.Add(droite); zone.Controls.Add(tout);
             nom.UseMnemonic = false; nom.AutoEllipsis = true; nom.Font = new Font("Segoe UI", 13f, FontStyle.Bold); nom.TextAlign = ContentAlignment.MiddleCenter; aide.UseMnemonic = false; aide.ForeColor = Ui.Gris; aide.TextAlign = ContentAlignment.TopCenter;
-            Code.ReadOnly = true; Code.BackColor = Color.White; Code.BorderStyle = BorderStyle.FixedSingle; Code.TextAlign = HorizontalAlignment.Center; Code.Font = new Font("Consolas", 14f); Dessin1.SizeMode = PictureBoxSizeMode.CenterImage;
+            Code.ReadOnly = true; Code.BackColor = Ui.SoleilClair; Code.ForeColor = Ui.Encre; Code.BorderStyle = BorderStyle.None; Code.TextAlign = HorizontalAlignment.Center; Code.Font = new Font("Consolas", 14f); Dessin1.SizeMode = PictureBoxSizeMode.CenterImage;
             copier = Ui.Bouton("Copier le code", Ui.LagonClair, Ui.Encre, delegate { try { Clipboard.SetText(Code.Text); etat.Text = "Le code est copié. Collez-le avec Ctrl + V."; } catch (Exception) { Ui.Dire(this, "Windows n'a pas voulu copier. Réessayez."); } });
             foreach (Control c in new Control[] { nom, Code, copier, Dessin1, aide }) droite.Controls.Add(c); droite.Resize += delegate { Placer(); }; Montrer(tout, false, "Lecture des réseaux...");
             debloquer = Ui.Principal("Afficher les codes", delegate { LancerAvecAccord(); }); debloquer.Visible = false; boutonsBas.Controls.Add(debloquer); boutonsBas.Controls.Add(Ui.Simple("Wi-Fi de Windows", delegate { Ui.Ouvrir(this, "ms-settings:network-wifi", ""); }));
@@ -6293,12 +7159,13 @@ document.currentScript.remove()})()</script>";
 
     // ================================================================ Accueil, fichiers reçus et clic droit
 
-    public class Choisie { public string Phrase; public int Page, Cas = -1; }
-    public static class Numeros { public const int Accueil = 14, Alleger = 15, Ressemblance = 16, Depannage = 17, Wifi = 18; }
+    public class Choisie { public string Phrase, Icone, Mots; public int Page, Cas = -1; public bool Outil; }
+    public static class Numeros { public const int Accueil = 14, Alleger = 15, Ressemblance = 16, Depannage = 17, Wifi = 18, Reunir = 19; }
 
     public class Tuile : Control
     {
-        bool survol; public Tuile() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable, true); Cursor = Cursors.Hand; TabStop = true; }
+        bool survol; public string Icone; public int Famille; public bool Premiere;
+        public Tuile() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true); Cursor = Cursors.Hand; TabStop = true; }
         protected override void OnMouseEnter(EventArgs e) { survol = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { survol = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
@@ -6306,9 +7173,56 @@ document.currentScript.remove()})()</script>";
         protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) OnClick(EventArgs.Empty); base.OnKeyDown(e); }
         protected override void OnPaint(PaintEventArgs e)
         {
-            bool vif = survol || Focused && ShowFocusCues; e.Graphics.Clear(vif ? Ui.LagonClair : Color.White); using (SolidBrush b = new SolidBrush(vif ? Ui.Corail : Ui.Lagon)) e.Graphics.FillRectangle(b, 0, 0, Ui.P(4), Height);
-            using (Font f = new Font("Segoe UI", 10.5f)) TextRenderer.DrawText(e.Graphics, Text, f, new Rectangle(Ui.P(14), 0, Width - Ui.P(18), Height), Ui.Encre, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            Graphics g = e.Graphics; Color f = Theme.FamilleClaire(Famille), c = Theme.Famille(Famille); bool vif = survol || Focused && ShowFocusCues; g.Clear(f); if (vif) Rond.Remplir(g, new Rectangle(0, 1, Width, Height - 2), Ui.P(11), Theme.Melange(f, c, Theme.Nuit ? 0.22 : 0.16), Color.Empty, 0); else if (!Premiere) using (Pen p = new Pen(Theme.Melange(f, Theme.Nuit ? Color.White : Color.Black, 0.09))) g.DrawLine(p, Ui.P(6), 0, Width - Ui.P(6), 0);
+            int t = Math.Min(Ui.P(36), Height - Ui.P(8)); Rectangle r = new Rectangle(Ui.P(7), (Height - t) / 2, t, t); Rond.Remplir(g, r, Ui.P(10), c, Color.Empty, 0); Icones.Dessiner(g, Icone, r, t * 0.56f, Ui.Blanc);
+            using (Font p = new Font("Segoe UI", 10.5f)) { Rectangle z = new Rectangle(r.Right + Ui.P(11), 0, Width - r.Right - Ui.P(14), Height); int h = TextRenderer.MeasureText(g, Text, p, new Size(z.Width, 1000), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height; if (TextRenderer.MeasureText(g, Text, p, new Size(10000, 1000), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width <= z.Width + Ui.P(4)) { TextRenderer.DrawText(g, Text, p, new Rectangle(z.X, 0, Width - z.X, Height), Ui.Encre, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine); return; } z = new Rectangle(z.X, Math.Max(0, (Height - h) / 2), z.Width, Math.Min(Height, h + 2)); TextRenderer.DrawText(g, Text, p, z, Ui.Encre, TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis); }
         }
+    }
+
+    // Une famille de l'accueil : un bloc de couleur et ses phrases.
+    public class BlocFamille : Panel
+    {
+        readonly string titre; readonly int famille; public readonly List<Tuile> Tuiles = new List<Tuile>();
+        public BlocFamille(string t, int f) { titre = t; famille = f; SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); BackColor = Theme.FamilleClaire(f); }
+        protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); int y = Ui.P(40), n = Tuiles.Count; if (n == 0 || Height < Ui.P(80)) return; float pas = Math.Min(Ui.P(66), (Height - y - Ui.P(6)) / (float)n); for (int i = 0; i < n; i++) { int a = y + (int)(i * pas); Tuiles[i].SetBounds(Ui.P(6), a, Width - Ui.P(12), y + (int)((i + 1) * pas) - a); } }
+        protected override void OnPaint(PaintEventArgs e) { e.Graphics.Clear(Rond.Dessous(this)); Rond.Remplir(e.Graphics, new Rectangle(0, 0, Width, Height), Ui.P(18), BackColor, Color.Empty, 0); using (Font f = new Font("Segoe UI", 12.5f, FontStyle.Bold)) TextRenderer.DrawText(e.Graphics, titre, f, new Rectangle(Ui.P(12), Ui.P(6), Width - Ui.P(20), Ui.P(32)), Theme.FamilleTexte(famille), TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix); }
+    }
+
+    // Les propositions sous la barre de recherche.
+    public class Propositions : Control
+    {
+        public List<Choisie> Liste = new List<Choisie>(); public int Vise; public Action<Choisie> Choisi = delegate { }; static int H { get { return Ui.P(42); } }
+        public Propositions() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); Cursor = Cursors.Hand; Visible = false; }
+        public void Montrer(List<Choisie> l) { Liste = l; Vise = 0; Visible = l.Count > 0; Height = l.Count * H + Ui.P(12); if (Visible) BringToFront(); Invalidate(); }
+        protected override void OnMouseMove(MouseEventArgs e) { int i = (e.Y - Ui.P(6)) / H; if (i >= 0 && i < Liste.Count && i != Vise) { Vise = i; Invalidate(); } base.OnMouseMove(e); }
+        protected override void OnMouseClick(MouseEventArgs e) { int i = (e.Y - Ui.P(6)) / H; if (i >= 0 && i < Liste.Count) Choisi(Liste[i]); base.OnMouseClick(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics; g.Clear(Ui.Fond); Rond.Remplir(g, new Rectangle(0, 0, Width, Height), Ui.P(13), Ui.Carte, Ui.Lagon, 1.6f);
+            for (int i = 0; i < Liste.Count; i++) { Choisie c = Liste[i]; int f = c.Page < 0 ? 1 : Catalogue.Numero(c.Page).Famille; Rectangle r = new Rectangle(Ui.P(6), Ui.P(6) + i * H, Width - Ui.P(12), H); if (i == Vise) Rond.Remplir(g, r, Ui.P(9), Ui.LagonClair, Color.Empty, 0); Icones.Dessiner(g, c.Icone ?? Catalogue.Numero(c.Page).Icone, r.X + Ui.P(10), r.Y + (H - Ui.P(20)) / 2f, Ui.P(20), Theme.Famille(f), 2f); using (Font p = new Font("Segoe UI", 11f)) TextRenderer.DrawText(g, c.Phrase, p, new Rectangle(r.X + Ui.P(42), r.Y, r.Width - Ui.P(50), H), Ui.Encre, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine); }
+        }
+    }
+
+    // Zone de dépôt, en bas de l'accueil.
+    public class ZoneDepot : Panel
+    {
+        readonly Button b; public ZoneDepot(Button bouton) { b = bouton; SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); BackColor = Ui.Fond; Controls.Add(b); }
+        protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); Size s = b.GetPreferredSize(Size.Empty); b.SetBounds(Width - s.Width - Ui.P(14), (Height - s.Height) / 2, s.Width, s.Height); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics; g.Clear(Ui.Fond); g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; using (Pen p = new Pen(Ui.Gris, 1.6f)) using (System.Drawing.Drawing2D.GraphicsPath c = Rond.Trace(new RectangleF(1, 1, Width - 3, Height - 3), Ui.P(15))) { p.DashStyle = System.Drawing.Drawing2D.DashStyle.Dash; g.DrawPath(p, c); }
+            Icones.Dessiner(g, "deposer", Ui.P(18), (Height - Ui.P(24)) / 2f, Ui.P(24), Ui.Gris, 2f); string t = "Déposez ici un fichier ou un dossier"; int x = Ui.P(56), l; TextFormatFlags f = TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
+            using (Font p = new Font("Segoe UI", 10.5f, FontStyle.Bold)) { l = TextRenderer.MeasureText(g, t, p).Width; TextRenderer.DrawText(g, t, p, new Rectangle(x, 0, l + Ui.P(4), Height), Ui.Encre, f); } using (Font p = new Font("Segoe UI", 10.5f)) TextRenderer.DrawText(g, "pour voir ce que l'on peut en faire.", p, new Rectangle(x + l, 0, Math.Max(0, b.Left - x - l - Ui.P(8)), Height), Ui.Gris, f);
+        }
+    }
+
+    // Rappel de sauvegarde, seulement s'il a été réglé.
+    public class Bandeau : Panel
+    {
+        public readonly Label Texte = new Label(); readonly Button oui, non;
+        public Bandeau(string bouton, EventHandler faire, EventHandler plusTard) { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); BackColor = Ui.SoleilClair; Texte.UseMnemonic = false; Texte.TextAlign = ContentAlignment.MiddleLeft; Texte.BackColor = Ui.SoleilClair; Texte.ForeColor = Ui.Encre; Texte.AutoEllipsis = true; oui = Ui.Principal(bouton, faire); non = Ui.Simple("Plus tard", plusTard); Controls.Add(Texte); Controls.Add(oui); Controls.Add(non); }
+        protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); Size a = oui.GetPreferredSize(Size.Empty), b = non.GetPreferredSize(Size.Empty); non.SetBounds(Width - b.Width - Ui.P(10), (Height - b.Height) / 2, b.Width, b.Height); oui.SetBounds(non.Left - a.Width - Ui.P(8), (Height - a.Height) / 2, a.Width, a.Height); Texte.SetBounds(Ui.P(48), Ui.P(3), Math.Max(10, oui.Left - Ui.P(56)), Height - Ui.P(6)); }
+        protected override void OnPaint(PaintEventArgs e) { e.Graphics.Clear(Ui.Fond); Rond.Remplir(e.Graphics, new Rectangle(0, 0, Width, Height), Ui.P(13), Ui.SoleilClair, Ui.Soleil, 1.4f); Icones.Dessiner(e.Graphics, "sauver", Ui.P(15), (Height - Ui.P(22)) / 2f, Ui.P(22), Ui.Soleil, 2.1f); }
     }
 
     public class PageAccueil : Page
@@ -6316,34 +7230,50 @@ document.currentScript.remove()})()</script>";
         public override string Nom { get { return "Que voulez-vous faire ?"; } }
         public override string Resume { get { return "Tout ce que sait faire le programme"; } }
         static readonly string[] titres = { "Mes documents", "Ranger", "Mon PC" };
+        static Choisie P(string phrase, string icone, int page, int cas, string mots) { return new Choisie { Phrase = phrase, Icone = icone, Page = page, Cas = cas, Mots = mots }; }
         public static readonly Choisie[][] Phrases = {
-            new[] { new Choisie { Phrase = "Je cherche un fichier ou un mot", Page = 0 }, new Choisie { Phrase = "Modifier ou signer un PDF", Page = 3 }, new Choisie { Phrase = "Mon fichier est trop lourd pour un mail", Page = Numeros.Alleger }, new Choisie { Phrase = "Transformer des documents en PDF", Page = 2 }, new Choisie { Phrase = "Voir ce qui a changé entre deux versions", Page = 1 }, new Choisie { Phrase = "Renommer plusieurs fichiers d'un coup", Page = 6 } },
-            new[] { new Choisie { Phrase = "Mon PC est plein", Page = 4 }, new Choisie { Phrase = "Voir ce qui prend de la place", Page = 5 }, new Choisie { Phrase = "J'ai trop de photos qui se ressemblent", Page = Numeros.Ressemblance }, new Choisie { Phrase = "Ranger mes photos par année et par mois", Page = 8 }, new Choisie { Phrase = "Rassembler les fichiers qui ont un mot commun", Page = 7 }, new Choisie { Phrase = "Comparer une clé USB et le PC", Page = 9 }, new Choisie { Phrase = "Mettre mes dossiers à l'abri", Page = 10 } },
-            new[] { new Choisie { Phrase = "L'imprimante ne marche pas", Page = Numeros.Depannage, Cas = 0 }, new Choisie { Phrase = "Internet ne marche pas", Page = Numeros.Depannage, Cas = 1 }, new Choisie { Phrase = "Je n'ai plus de son", Page = Numeros.Depannage, Cas = 2 }, new Choisie { Phrase = "Une fenêtre est bloquée", Page = Numeros.Depannage, Cas = 4 }, new Choisie { Phrase = "Mon PC est lent", Page = 11 }, new Choisie { Phrase = "Donner le code Wi-Fi à un invité", Page = Numeros.Wifi }, new Choisie { Phrase = "Effacer mes traces", Page = 12 } } };
-        public Action<Choisie> Aller = delegate { }; public Action<string[]> Recevoir = delegate { }; readonly Panel fond = new Panel(); readonly List<Label> tetes = new List<Label>(); public readonly List<List<Tuile>> Tuiles = new List<List<Tuile>>(); readonly Button clic, icone;
+            new[] { P("Je cherche un fichier ou un mot", "recherche", 0, -1, null), P("Modifier ou signer un PDF", "stylo", 3, -1, "signature editer"), P("Mon fichier est trop lourd pour un mail", "leger", Numeros.Alleger, -1, "alleger gros reduire piece jointe"), P("Transformer des documents en PDF", "pdf", 2, -1, "convertir conversion word"), P("Réunir des fichiers en un seul PDF", "reunir", Numeros.Reunir, -1, "fusionner assembler photos"), P("Voir ce qui a changé entre deux versions", "versions", 1, -1, "comparer difference"), P("Renommer plusieurs fichiers d'un coup", "renommer", 6, -1, "numeroter nom") },
+            new[] { P("Mon PC est plein", "disque", 4, -1, "place espace liberer sature disque"), P("Voir ce qui prend de la place", "carte", 5, -1, "disque espace lourd plein"), P("J'ai trop de photos qui se ressemblent", "photos", Numeros.Ressemblance, -1, "floue ratee rafale image"), P("Ranger mes photos par année et par mois", "photo", 8, -1, "trier date image"), P("Rassembler les fichiers qui ont un mot commun", "mots", 7, -1, "regrouper classer"), P("Comparer une clé USB et le PC", "usb", 9, -1, "synchroniser dossier"), P("Mettre mes dossiers à l'abri", "sauver", 10, -1, "sauvegarde sauvegarder copie disque externe recuperer perdu restaurer efface") },
+            new[] { P("L'imprimante ne marche pas", "imprimante", Numeros.Depannage, 0, "imprimer impression bloquee papier scanner"), P("Internet ne marche pas", "internet", Numeros.Depannage, 1, "connexion reseau box lent site web"), P("Je n'ai plus de son", "son", Numeros.Depannage, 2, "audio haut parleur casque muet entend volume"), P("Une fenêtre est bloquée", "fenetre", Numeros.Depannage, 4, "logiciel plante fige repond bureau barre taches gele"), P("Mon PC est lent", "vitesse", 11, -1, "ram rame lenteur demarrage pilote driver bilan"), P("Donner le code Wi-Fi à un invité", "wifi", Numeros.Wifi, -1, "mot de passe"), P("Effacer mes traces", "propre", 12, -1, "historique nettoyer") } };
+        public Action<Choisie> Aller = delegate { }; public Action<string[]> Recevoir = delegate { }; public Action<string> Fouiller = delegate { }; readonly Panel fond = new Panel(); public readonly List<BlocFamille> Blocs = new List<BlocFamille>(); readonly Button clic, icone; public readonly TextBox Barre = new TextBox(); readonly Cadre cadre; public readonly Propositions Idees = new Propositions(); readonly ZoneDepot depot; public readonly Bandeau Rappel; bool ecarte;
 
         public PageAccueil()
         {
-            etat.Text = "Choisissez une phrase, ou déposez un fichier n'importe où sur cette page."; fond.Dock = DockStyle.Fill; fond.BackColor = Color.White; fond.AutoScroll = true;
+            etat.Visible = false; zone.BackColor = Ui.Fond; zone.Padding = new Padding(0); zone.Margin = new Padding(0, 0, 0, Ui.P(8)); fond.Dock = DockStyle.Fill; fond.BackColor = Ui.Fond;
+            Barre.Font = new Font("Segoe UI", 12f); cadre = new Cadre(Barre, Ui.P(48)) { Icone = "recherche", Margin = new Padding(0) }; Invite(Barre, "Un nom de fichier, ou ce qui ne va pas : « imprimante », « photo floue »..."); fond.Controls.Add(cadre); Idees.Choisi = Suivre; fond.Controls.Add(Idees);
             for (int c = 0; c < 3; c++)
             {
-                Label l = new Label(); l.Text = titres[c]; l.Font = new Font("Segoe UI", 12f, FontStyle.Bold); l.ForeColor = Ui.Lagon; l.AutoSize = false; l.TextAlign = ContentAlignment.MiddleLeft; fond.Controls.Add(l); tetes.Add(l); List<Tuile> r = new List<Tuile>();
-                foreach (Choisie x in Phrases[c]) { Choisie y = x; Tuile t = new Tuile(); t.Text = x.Phrase; t.Click += delegate { Aller(y); }; fond.Controls.Add(t); r.Add(t); }
-                Tuiles.Add(r);
+                BlocFamille b = new BlocFamille(titres[c], c + 1); foreach (Choisie x in Phrases[c]) { Choisie y = x; Tuile t = new Tuile { Text = x.Phrase, Icone = x.Icone, Famille = c + 1, Premiere = b.Tuiles.Count == 0 }; t.Click += delegate { Aller(y); }; b.Controls.Add(t); b.Tuiles.Add(t); } fond.Controls.Add(b); Blocs.Add(b);
             }
-            fond.Resize += delegate { Placer(); }; zone.Controls.Add(fond); Montrer(fond, true, ""); icone = Ui.Bouton("Mettre l'icône sur le Bureau", Ui.LagonClair, Ui.Encre, delegate { PoserIcone(); }); boutonsBas.Controls.Add(icone); clic = Ui.Simple("", delegate { Basculer(); }); boutonsBas.Controls.Add(clic);
-            boutonsBas.Controls.Add(Ui.Principal("Choisir des fichiers...", delegate { string[] f = Ui.ChoisirFichiers(this, "Choisissez un ou plusieurs fichiers", "Tous les fichiers|*.*", true, ""); if (f != null) Recevoir(f); }));
-            foreach (Control k in Tous(this)) { k.AllowDrop = true; k.DragEnter += delegate(object s, DragEventArgs e) { e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; }; k.DragDrop += delegate(object s, DragEventArgs e) { string[] f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null) BeginInvoke(new Action(delegate { Recevoir(f); })); }; }
+            depot = new ZoneDepot(Ui.Principal("Choisir des fichiers...", delegate { string[] f = Ui.ChoisirFichiers(this, "Choisissez un ou plusieurs fichiers", "Tous les fichiers|*.*", true, ""); if (f != null) Recevoir(f); })); fond.Controls.Add(depot);
+            Rappel = new Bandeau("Sauvegarder", delegate { Aller(new Choisie { Page = 10 }); }, delegate { ecarte = true; Rappel.Visible = false; Placer(); }) { Visible = false }; fond.Controls.Add(Rappel);
+            fond.Resize += delegate { Placer(); }; zone.Controls.Add(fond); Montrer(fond, true, ""); icone = Ui.Simple("Mettre l'icône sur le Bureau", delegate { PoserIcone(); }); boutonsBas.Controls.Add(icone); clic = Ui.Simple("", delegate { Basculer(); }); boutonsBas.Controls.Add(clic);
+            Barre.TextChanged += delegate { Proposer1(); }; Barre.LostFocus += delegate { if (IsHandleCreated) BeginInvoke(new Action(delegate { if (!Barre.Focused) Idees.Visible = false; })); };
+            Barre.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up) { int n = Idees.Liste.Count; if (n > 0) { Idees.Vise = (Idees.Vise + (e.KeyCode == Keys.Down ? 1 : n - 1)) % n; Idees.Invalidate(); } e.SuppressKeyPress = true; }
+                else if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; if (Idees.Liste.Count > 0 && Barre.Text.Trim().Length > 0) Suivre(Idees.Liste[Math.Min(Idees.Vise, Idees.Liste.Count - 1)]); } else if (e.KeyCode == Keys.Escape) { Barre.Text = ""; e.SuppressKeyPress = true; }
+            };
             Bouton1(); Placer();
         }
-        static IEnumerable<Control> Tous(Control c) { yield return c; foreach (Control x in c.Controls) foreach (Control y in Tous(x)) yield return y; }
+        // Texte gris dans la case tant que rien n'est tapé.
+        static void Invite(TextBox t, string texte) { if (!Natif.SousWindows) return; Action poser = delegate { Natif.Invite(t.Handle, texte); }; if (t.IsHandleCreated) poser(); t.HandleCreated += delegate { poser(); }; }
+        void Proposer1()
+        {
+            string t = Barre.Text.Trim(); if (t.Length < 2) { Idees.Montrer(new List<Choisie>()); return; } List<Choisie> l = Catalogue.Chercher(t, 5); Choisie f = new Choisie { Phrase = "Chercher « " + Format.Court(t, 40) + " » dans mes fichiers", Icone = "recherche", Page = 0, Mots = "\t" + t };
+            if (l.Count == 0 || t.Contains(".") || t.Any(char.IsDigit)) l.Insert(0, f); else l.Add(f); Idees.Montrer(l);
+        }
+        public void Suivre(Choisie c) { string t = c.Mots; Barre.Text = ""; Idees.Visible = false; if (t != null && t.StartsWith("\t")) Fouiller(t.Substring(1)); else Aller(c); }
+        public override void Ouverture() { Bouton1(); string r = ecarte ? null : MoteurSauvegarde.Rappeler(); if (r != null) Rappel.Texte.Text = r; Rappel.Visible = r != null; Placer(); if (!Ui.SansQuestion) Barre.Focus(); }
+        public bool RappelMontre { get { return MoteurSauvegarde.Rappeler() != null && !ecarte; } }
         void Placer()
         {
-            int l = fond.ClientSize.Width, h = fond.ClientSize.Height, m = Ui.P(14); if (l < 100) return; int lc = (l - 4 * m) / 3, n = Phrases.Max(p => p.Length), tete = Ui.P(38), pas = Math.Max(Ui.P(42), Math.Min(Ui.P(64), (h - tete - m) / n)); int d = fond.AutoScrollPosition.Y;
-            for (int c = 0; c < 3; c++) { int x = m + c * (lc + m); tetes[c].SetBounds(x, d, lc, tete); for (int i = 0; i < Tuiles[c].Count; i++) Tuiles[c][i].SetBounds(x, d + tete + i * pas, lc, pas - Ui.P(6)); }
+            int l = fond.ClientSize.Width, h = fond.ClientSize.Height, m = Ui.P(16), y = 0; if (l < 100) return; if (RappelMontre) { Rappel.SetBounds(0, 0, l, Ui.P(52)); y = Ui.P(62); }
+            cadre.SetBounds(0, y, l, Ui.P(48)); Idees.SetBounds(0, y + Ui.P(52), l, Idees.Height); y += Ui.P(48) + m; int bas1 = Ui.P(58), hb = h - y - bas1 - m, lc = (l - 2 * m) / 3; for (int c = 0; c < 3; c++) Blocs[c].SetBounds(c * (lc + m), y, lc, Math.Max(Ui.P(200), hb)); depot.SetBounds(0, y + Math.Max(Ui.P(200), hb) + m, l, bas1);
         }
+        public override void Deposer(string[] f) { Recevoir(f); }
         void Bouton1() { clic.Text = ClicDroit.Installe ? "Retirer du clic droit" : "Ajouter au clic droit"; clic.Visible = Natif.SousWindows; icone.Visible = (Natif.SousWindows || Essai) && !Bureau.Present; }
-        public static bool Essai; public override void Ouverture() { Bouton1(); }
+        public static bool Essai;
         public bool IconeProposee { get { return !Bureau.Present; } }
         public void PoserIcone()
         {
@@ -6475,12 +7405,13 @@ else { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.
             if (f.Length == 0 && d.Length == 1)
             {
                 met("Chercher un mot ou un fichier dedans", w => ((PageRecherche)w.Aller(0)).Dans(d[0])); met("Voir ce qui prend de la place", w => ((PageCarte)w.Aller(5)).Lancer(d[0])); met("Trouver les doublons et les gros fichiers", w => ((PageDoublons)w.Aller(4)).Lancer(d[0])); met("Trouver les photos presque identiques", w => ((PageRessemblance)w.Aller(Numeros.Ressemblance)).Lancer(d[0]));
-                met("Alléger les PDF, les photos et les documents", w => ((PageAlleger)w.Aller(Numeros.Alleger)).Recevoir(d)); met("Transformer ses documents en PDF", w => { PagePdf p = (PagePdf)w.Aller(2); p.Source.Case.Text = d[0]; p.Lister(); }); met("Regrouper ses fichiers par mot commun", w => { PageRegrouper p = (PageRegrouper)w.Aller(7); p.Source.Case.Text = d[0]; p.Lancer(null); }); met("Renommer ses fichiers", w => ((PageRenommer)w.Aller(6)).Ajouter(d));
+                met("Alléger les PDF, les photos et les documents", w => ((PageAlleger)w.Aller(Numeros.Alleger)).Recevoir(d)); met("Transformer ses documents en PDF", w => { PagePdf p = (PagePdf)w.Aller(2); p.Source.Case.Text = d[0]; p.Lister(); }); met("Réunir ses fichiers en un seul PDF", w => ((PageReunir)w.Aller(Numeros.Reunir)).Ajouter(d)); met("Regrouper ses fichiers par mot commun", w => { PageRegrouper p = (PageRegrouper)w.Aller(7); p.Source.Case.Text = d[0]; p.Lancer(null); }); met("Renommer ses fichiers", w => ((PageRenommer)w.Aller(6)).Ajouter(d));
             }
             if (f.Length > 0 && d.Length == 0)
             {
                 if (f.Length == 1 && ext(f[0]) == ".pdf") met("L'ouvrir dans l'éditeur PDF", w => ((PageEditeur)w.Aller(3)).OuvrirFichier(f[0]));
                 if (f.Length == 2 && f.All(x => Lecteur.Extensions.Contains(ext(x)))) met("Voir ce qui a changé entre les deux", w => { PageVersions p = (PageVersions)w.Aller(1); bool ordre = File.GetLastWriteTime(f[0]) <= File.GetLastWriteTime(f[1]); p.Ancien.Case.Text = f[ordre ? 0 : 1]; p.Nouveau.Case.Text = f[ordre ? 1 : 0]; p.Lancer(); });
+                if (f.Length > 1 && f.All(MoteurReunir.Connait)) met("Les réunir en un seul PDF", w => ((PageReunir)w.Aller(Numeros.Reunir)).Ajouter(f));
                 if (f.Any(x => MoteurAlleger.Connait(ext(x)))) met(f.Length == 1 ? "L'alléger pour un mail" : "Les alléger pour un mail", w => ((PageAlleger)w.Aller(Numeros.Alleger)).Recevoir(f));
                 if (f.Any(x => Convertisseur.Extensions.Contains(ext(x)))) met(f.Length == 1 ? "Le transformer en PDF" : "Les transformer en PDF", w => ((PagePdf)w.Aller(2)).Recevoir(f));
                 if (f.Length == 1) met("Regrouper les fichiers du même genre", w => ((PageRegrouper)w.Aller(7)).Lancer(f[0]));
@@ -6497,14 +7428,216 @@ else { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.
         }
     }
 
+    // ================================================================ Réunir des documents et des photos en un seul PDF
+
+    public partial class LecteurPdf
+    {
+        // Chaque page est recopiée telle quelle, avec ce dont elle a besoin. Rien n'est redessiné.
+        public sealed class Assemblage
+        {
+            readonly MemoryStream s = new MemoryStream(); readonly List<long> positions = new List<long> { 0, 0, 0 }; readonly List<int> pages = new List<int>(), premieres = new List<int>(); readonly List<string> titres = new List<string>(); static readonly Encoding latin = Encoding.GetEncoding(28591); readonly Suivi suivi;
+            readonly List<string> champs = new List<string>(), calques = new List<string>(), caches = new List<string>(), ordre = new List<string>(); readonly HashSet<string> nomsChamps = new HashSet<string>(); readonly SortedDictionary<string, string> polices = new SortedDictionary<string, string>(StringComparer.Ordinal); public int Pages { get { return pages.Count; } } public bool Signe;
+            public Assemblage(Suivi x) { suivi = x; Ecrire("%PDF-1.7\n%\u00E2\u00E3\u00CF\u00D3\n"); }        // 1 : catalogue    2 : arbre des pages
+            void Ecrire(string x) { byte[] b = latin.GetBytes(x); s.Write(b, 0, b.Length); }
+            int Neuf() { positions.Add(0); return positions.Count - 1; }
+            void Poser(int n, string corps) { positions[n] = s.Position; Ecrire(n + " 0 obj\n" + corps + "\nendobj\n"); }
+            void Poser(int n, string dico, byte[] src, int debut, int longueur) { positions[n] = s.Position; Ecrire(n + " 0 obj\n" + dico + "\nstream\n"); s.Write(src, debut, longueur); Ecrire("\nendstream\nendobj\n"); }
+            static string Chaine(string t) { StringBuilder b = new StringBuilder("<FEFF"); foreach (char c in t) b.Append(((int)c).ToString("X4")); return b.Append('>').ToString(); }
+
+            // ------------------------------------------------------------ Un PDF
+
+            public int Ajouter(string titre, byte[] pdf)
+            {
+                LecteurPdf l = new LecteurPdf(pdf, suivi); Dictionary<int, Place> t = l.Table(); if (l.pied.ContainsKey("Encrypt")) throw new PasPossible("protégé par un mot de passe ou contre la copie"); if (!l.pied.ContainsKey("Root")) throw new PasPossible(Bizarre); l.Preparer(t);
+                Dictionary<string, object> racine = l.Dico(l.pied["Root"]); List<Dictionary<string, object>> p = new List<Dictionary<string, object>>(); List<int> numeros = new List<int>(); HashSet<int> noeuds = new HashSet<int>(); Aplatir(l, racine.ContainsKey("Pages") ? racine["Pages"] : null, new Dictionary<string, object>(), new HashSet<object>(), noeuds, p, numeros, 0); if (p.Count == 0) throw new PasPossible("aucune page lisible");
+                Dictionary<int, int> carte = new Dictionary<int, int>(); Queue<int> file = new Queue<int>(); List<int> neuves = p.Select(x => Neuf()).ToList(); for (int i = p.Count - 1; i >= 0; i--) if (numeros[i] > 0) carte[numeros[i]] = neuves[i]; foreach (int n in noeuds) carte[n] = 2;
+                Func<int, int> num = delegate(int n) { int v; if (carte.TryGetValue(n, out v)) return v; if (!t.ContainsKey(n) || t[n].Genre == 0) return 0; carte[n] = v = Neuf(); file.Enqueue(n); return v; }; l.Renumeroter = num;
+                Dictionary<string, object> ici = Noms(l, racine); Regex signature = new Regex("/ByteRange\\s*\\["); bool signe = signature.IsMatch(latin.GetString(pdf)); if (signe) Signe = true;
+                Formulaire(l, racine, signe); Calques(l, racine); premieres.Add(neuves[0]); titres.Add(titre);
+                for (int i = 0; i < p.Count; i++)
+                {
+                    suivi.Verifier(); Dictionary<string, object> d = new Dictionary<string, object>(p[i]); foreach (string k in new[] { "Parent", "StructParents", "B", "Tabs" }) d.Remove(k); d["Type"] = new Nom { V = "Page" }; StringBuilder b = new StringBuilder(); l.Serie(b, d); b.Insert(2, "/Parent 2 0 R "); Poser(neuves[i], b.ToString()); pages.Add(neuves[i]);
+                }
+                while (file.Count > 0)
+                {
+                    suivi.Verifier(); int n = file.Dequeue(); object o = l.Resoudre(new Ref { N = n }); Flux f = o as Flux; StringBuilder b = new StringBuilder();
+                    if (f != null) { Dictionary<string, object> d = new Dictionary<string, object>(f.D); d["Length"] = (double)f.Longueur; d.Remove("StructParent"); l.Serie(b, d); Poser(carte[n], b.ToString(), f.Src, f.Debut, f.Longueur); continue; }
+                    Dictionary<string, object> x = o as Dictionary<string, object>; if (x != null) o = Retoucher(l, x, ici, signe); l.Serie(b, o); Poser(carte[n], b.ToString());
+                }
+                return p.Count;
+            }
+
+            // Ce qu'une page tient de l'arbre (taille, sens, ressources) lui est rendu.
+            static void Aplatir(LecteurPdf l, object noeud, Dictionary<string, object> herite, HashSet<object> vus, HashSet<int> noeuds, List<Dictionary<string, object>> r, List<int> numeros, int prof)
+            {
+                Dictionary<string, object> d = l.Dico(noeud); if (d == null || prof > 60 || !vus.Add(d)) return; Dictionary<string, object> h = new Dictionary<string, object>(herite); foreach (string k in new[] { "Resources", "MediaBox", "CropBox", "Rotate" }) if (d.ContainsKey(k)) h[k] = d[k];
+                Ref n = noeud as Ref; List<object> enfants = l.Liste(l.Cle(d, "Kids")); if (enfants != null) { if (n != null) noeuds.Add(n.N); foreach (object e in enfants) Aplatir(l, e, h, vus, noeuds, r, numeros, prof + 1); return; }
+                Dictionary<string, object> p = new Dictionary<string, object>(d); foreach (KeyValuePair<string, object> k in h) p[k.Key] = k.Value; if (!p.ContainsKey("MediaBox")) p["MediaBox"] = new List<object> { 0.0, 0.0, 612.0, 792.0 }; if (!p.ContainsKey("Resources")) p["Resources"] = new Dictionary<string, object>(); r.Add(p); numeros.Add(n == null ? 0 : n.N);
+            }
+
+            // Les renvois internes par nom (sommaire cliquable) deviennent des renvois directs.
+            static string Texte(object o) { byte[] b = o as byte[]; Nom n = o as Nom; return b != null ? latin.GetString(b) : n != null ? n.V : null; }
+            static Dictionary<string, object> Noms(LecteurPdf l, Dictionary<string, object> racine)
+            {
+                Dictionary<string, object> r = new Dictionary<string, object>(); Dictionary<string, object> d = l.Dico(l.Cle(racine, "Dests")); if (d != null) foreach (KeyValuePair<string, object> k in d) r[k.Key] = k.Value;
+                Stack<object> pile = new Stack<object>(); HashSet<object> vus = new HashSet<object>(); Dictionary<string, object> noms = l.Dico(l.Cle(racine, "Names")); if (noms != null && noms.ContainsKey("Dests")) pile.Push(noms["Dests"]);
+                while (pile.Count > 0) { Dictionary<string, object> n = l.Dico(pile.Pop()); if (n == null || !vus.Add(n)) continue; foreach (object e in l.Liste(l.Cle(n, "Kids")) ?? new List<object>()) pile.Push(e); List<object> v = l.Liste(l.Cle(n, "Names")); if (v != null) for (int i = 0; i + 1 < v.Count; i += 2) { string c = Texte(l.Resoudre(v[i])); if (c != null) r[c] = v[i + 1]; } }
+                return r;
+            }
+            static object Vise(LecteurPdf l, object o, Dictionary<string, object> noms)
+            {
+                string c = Texte(l.Resoudre(o)); object v; if (c == null || !noms.TryGetValue(c, out v)) return null; v = l.Resoudre(v); Dictionary<string, object> d = v as Dictionary<string, object>; if (d != null) v = l.Cle(d, "D"); return v as List<object>;
+            }
+            static Dictionary<string, object> Retoucher(LecteurPdf l, Dictionary<string, object> x, Dictionary<string, object> noms, bool signe)
+            {
+                bool lien = x.ContainsKey("Dest"), action = l.NomDe(x, "S") == "GoTo" && x.ContainsKey("D"), note = x.ContainsKey("StructParent"), sig = signe && l.NomDe(x, "FT") == "Sig" && x.ContainsKey("V"); object a; Dictionary<string, object> da = x.TryGetValue("A", out a) && !(a is Ref) ? a as Dictionary<string, object> : null; if (!lien && !action && !note && !sig && da == null) return x;
+                Dictionary<string, object> r = new Dictionary<string, object>(x); object v; r.Remove("StructParent"); if (sig) r.Remove("V"); if (lien && (v = Vise(l, x["Dest"], noms)) != null) r["Dest"] = v; if (action && (v = Vise(l, x["D"], noms)) != null) r["D"] = v; if (da != null) r["A"] = Retoucher(l, da, noms, signe); return r;
+            }
+            void Formulaire(LecteurPdf l, Dictionary<string, object> racine, bool signe)
+            {
+                Dictionary<string, object> f = l.Dico(l.Cle(racine, "AcroForm")); if (f == null) return; List<object> c = l.Liste(l.Cle(f, "Fields")); if (c == null) return;
+                foreach (object o in c)
+                {
+                    Ref r = o as Ref; Dictionary<string, object> d = l.Dico(o); if (r == null || d == null) continue; string nom = Texte(l.Cle(d, "T")) ?? "", n = nom; for (int i = 2; !nomsChamps.Add(n); i++) n = nom + "_" + i; if (n != nom) d["T"] = latin.GetBytes(n); champs.Add(l.Renumeroter(r.N) + " 0 R");       // deux cases de même nom se rempliraient ensemble
+                }
+                Dictionary<string, object> dr = l.Dico(l.Cle(f, "DR")), p = l.Dico(l.Cle(dr, "Font")); if (p != null) foreach (KeyValuePair<string, object> k in p) if (!polices.ContainsKey(k.Key)) { StringBuilder b = new StringBuilder(); l.Serie(b, k.Value); polices[k.Key] = b.ToString(); }
+            }
+            void Calques(LecteurPdf l, Dictionary<string, object> racine)
+            {
+                Dictionary<string, object> o = l.Dico(l.Cle(racine, "OCProperties")); if (o == null) return; Func<object, List<string>> lire = delegate(object x) { return (l.Liste(x) ?? new List<object>()).Select(y => { StringBuilder b = new StringBuilder(); l.Serie(b, y); return b.ToString(); }).ToList(); };
+                List<string> tous = lire(l.Cle(o, "OCGs")); calques.AddRange(tous); Dictionary<string, object> d = l.Dico(l.Cle(o, "D")); if (d == null) return; List<string> on = lire(l.Cle(d, "ON")); caches.AddRange(l.NomDe(d, "BaseState") == "OFF" ? tous.Where(x => !on.Contains(x)) : lire(l.Cle(d, "OFF"))); ordre.AddRange(lire(l.Cle(d, "Order")));
+            }
+
+            // ------------------------------------------------------------ Une photo : une page A4, dans le bon sens
+
+            public void AjouterPhoto(string titre, byte[] d)
+            {
+                byte[] donnees; int l, h; bool jpeg, gris = false;
+                using (Image i = Dessin.Ouvrir(d))
+                {
+                    int jl, jh, sens = Dessin.Sens(i), comp = ComposantesJpeg(d, out jl, out jh); l = i.Width; h = i.Height;
+                    if (comp > 0 && sens == 1 && jl == l && jh == h && Math.Max(l, h) <= 2600) { donnees = d; jpeg = true; gris = comp == 1; }
+                    else
+                    {
+                        Dessin.Redresser(i); double k = Math.Min(1, 2600.0 / Math.Max(i.Width, i.Height)); l = Math.Max(1, (int)(i.Width * k)); h = Math.Max(1, (int)(i.Height * k));
+                        using (Bitmap b = Dessin.Retailler(i, l, h, false)) { jpeg = comp > 0 || Dessin.EstPhoto(b); donnees = jpeg ? Dessin.EnJpeg(b, 88) : SansPerte(b, false); }
+                    }
+                }
+                bool couche = l > h; double pl = couche ? 841.89 : 595.28, ph = couche ? 595.28 : 841.89, forme = Math.Max(l, h) / (double)Math.Min(l, h), marge = forme > 1.33 && forme < 1.5 ? 0 : 28, e = Math.Min(0.75, Math.Min((pl - 2 * marge) / l, (ph - 2 * marge) / h)), w = l * e, v = h * e; int n = Neuf(), c = Neuf(), im = Neuf();
+                Poser(im, "<</Type/XObject/Subtype/Image/Width " + l + "/Height " + h + "/BitsPerComponent 8/ColorSpace/Device" + (gris ? "Gray" : "RGB") + "/Filter/" + (jpeg ? "DCTDecode" : "FlateDecode/DecodeParms<</Predictor 12/Colors 3/Columns " + l + ">>") + "/Length " + donnees.Length + ">>", donnees, 0, donnees.Length);
+                byte[] t = latin.GetBytes(string.Format(CultureInfo.InvariantCulture, "q {0:0.##} 0 0 {1:0.##} {2:0.##} {3:0.##} cm /Im Do Q", w, v, (pl - w) / 2, (ph - v) / 2)); Poser(c, "<</Length " + t.Length + ">>", t, 0, t.Length);
+                Poser(n, string.Format(CultureInfo.InvariantCulture, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 {0} {1}]/Resources<</XObject<</Im {2} 0 R>>>>/Contents {3} 0 R>>", pl, ph, im, c)); pages.Add(n); premieres.Add(n); titres.Add(titre);
+            }
+
+            public byte[] Finir()
+            {
+                if (pages.Count == 0) throw new PasPossible("aucune page"); Poser(2, "<</Type/Pages/Count " + pages.Count + "/Kids[" + string.Join(" ", pages.Select(x => x + " 0 R").ToArray()) + "]>>"); string sommaire = "";
+                if (titres.Count > 1)       // un signet par fichier de départ
+                {
+                    int o = Neuf(); int[] n = titres.Select(x => Neuf()).ToArray(); Poser(o, "<</Type/Outlines/Count " + n.Length + "/First " + n[0] + " 0 R/Last " + n[n.Length - 1] + " 0 R>>");
+                    for (int i = 0; i < n.Length; i++) Poser(n[i], "<</Title " + Chaine(titres[i]) + "/Parent " + o + " 0 R/Dest[" + premieres[i] + " 0 R/Fit]" + (i > 0 ? "/Prev " + n[i - 1] + " 0 R" : "") + (i + 1 < n.Length ? "/Next " + n[i + 1] + " 0 R" : "") + ">>"); sommaire = "/Outlines " + o + " 0 R";
+                }
+                string forme = champs.Count == 0 ? "" : "/AcroForm<</Fields[" + string.Join(" ", champs.ToArray()) + "]/DA(/Helv 0 Tf 0 g)/DR<</Font<<" + string.Join("", polices.Select(x => "/" + x.Key + " " + x.Value).ToArray()) + ">>>>>>", calque = calques.Count == 0 ? "" : "/OCProperties<</OCGs[" + string.Join(" ", calques.ToArray()) + "]/D<</OFF[" + string.Join(" ", caches.ToArray()) + "]/Order[" + string.Join(" ", ordre.ToArray()) + "]>>>>";
+                Poser(1, "<</Type/Catalog/Pages 2 0 R" + sommaire + forme + calque + ">>"); long place = s.Position; StringBuilder b = new StringBuilder("xref\n0 " + positions.Count + "\n0000000000 65535 f \n"); for (int i = 1; i < positions.Count; i++) b.Append(positions[i] == 0 ? "0000000000 00000 f \n" : positions[i].ToString("0000000000") + " 00000 n \n");
+                Ecrire(b + "trailer\n<</Size " + positions.Count + "/Root 1 0 R>>\nstartxref\n" + place + "\n%%EOF\n"); return s.ToArray();
+            }
+        }
+
+        // Texte de chaque page, pour vérifier la copie.
+        public static int Compter(byte[] d, Suivi s) { LecteurPdf l = new LecteurPdf(d, s); l.Preparer(l.Table()); List<Dictionary<string, object>> p = new List<Dictionary<string, object>>(); l.Pages(l.Cle(l.Dico(l.pied["Root"]), "Pages"), null, new HashSet<object>(), p, new List<Dictionary<string, object>>()); return p.Count; }
+    }
+
+    public class AReunir { public string Chemin, Avis = ""; public long Taille; public bool Rate; public string Nom { get { return Path.GetFileName(Chemin); } } }
+
+    public static class MoteurReunir
+    {
+        static readonly HashSet<string> photos = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff" };
+        public static bool Photo(string f) { return photos.Contains(Path.GetExtension(f)); }
+        public static bool Pdf(string f) { return Path.GetExtension(f).Equals(".pdf", StringComparison.OrdinalIgnoreCase); }
+        public static bool Connait(string f) { return Pdf(f) || Photo(f) || Convertisseur.Extensions.Contains(Path.GetExtension(f)); }
+        public class Resultat { public byte[] Octets; public int Pages; public bool Signe; }
+
+        // Un seul fichier illisible et rien n'est créé : mieux vaut le savoir que d'envoyer un document incomplet.
+        public static Resultat Faire(List<AReunir> l, Convertisseur c, Suivi s)
+        {
+            string tmp = Path.Combine(Path.GetTempPath(), "MesOutilsPC-" + Guid.NewGuid().ToString("N")); foreach (AReunir a in l) { a.Rate = false; a.Avis = ""; } Dictionary<AReunir, string> faits = new Dictionary<AReunir, string>();
+            try
+            {
+                List<AReunir> docs = l.Where(a => !Pdf(a.Chemin) && !Photo(a.Chemin)).ToList();
+                if (docs.Count > 0)
+                {
+                    if (c == null) { foreach (AReunir a in docs) { a.Rate = true; a.Avis = "il faut LibreOffice ou Microsoft Office"; } throw new PasPossible("Pour ajouter un document Word, PowerPoint ou LibreOffice, il faut LibreOffice (gratuit, fr.libreoffice.org) ou Microsoft Office sur ce PC."); }
+                    Directory.CreateDirectory(tmp); Dictionary<AConvertir, AReunir> qui = new Dictionary<AConvertir, AReunir>(); foreach (AReunir a in docs) qui[new AConvertir { F = new Fichier { Chemin = a.Chemin, Nom = a.Nom, Dossier = Path.GetDirectoryName(a.Chemin), Taille = a.Taille } }] = a; int k = 0;
+                    c.Convertir(qui.Keys.ToList(), tmp, s, delegate(AConvertir a, string pdf, string erreur) { AReunir x = qui[a]; if (pdf == null) { x.Rate = true; x.Avis = erreur; return; } string p = Path.Combine(tmp, "pret" + ++k + ".pdf"); File.Move(pdf, p); faits[x] = p; });
+                    if (l.Any(a => a.Rate)) throw new PasPossible("Un document n'a pas pu être converti. Retirez-le de la liste, ou ouvrez-le pour voir ce qui ne va pas.");
+                }
+                LecteurPdf.Assemblage r = new LecteurPdf.Assemblage(s); int n = 0;
+                foreach (AReunir a in l)
+                {
+                    s.Dire("Ajout de " + a.Nom, n++ * 100 / l.Count); string f; byte[] d = File.ReadAllBytes(faits.TryGetValue(a, out f) ? f : a.Chemin), copie = d;
+                    try { if (Photo(a.Chemin)) { r.AjouterPhoto(Path.GetFileNameWithoutExtension(a.Chemin), copie); a.Avis = "1 page"; } else { int p = r.Ajouter(Path.GetFileNameWithoutExtension(a.Chemin), copie); a.Avis = Format.Pluriel(p, "page", "pages"); } }
+                    catch (Arret) { throw; } catch (PasPossible e) { a.Rate = true; a.Avis = e.Message; } catch (OutOfMemoryException) { throw new PasPossible("Ces fichiers sont trop lourds pour être réunis d'un coup. Allégez-les d'abord."); } catch (Exception) { a.Rate = true; a.Avis = "illisible ou abîmé"; }
+                }
+                if (l.Any(a => a.Rate)) throw new PasPossible("« " + l.First(a => a.Rate).Nom + " » n'a pas pu être ajouté : " + l.First(a => a.Rate).Avis + ". Retirez-le de la liste, puis recommencez.");
+                s.Dire("Vérification...", 100); byte[] o = r.Finir(); if (LecteurPdf.Compter(o, s) != r.Pages) throw new PasPossible("La vérification du PDF a échoué. Rien n'a été créé."); return new Resultat { Octets = o, Pages = r.Pages, Signe = r.Signe };
+            }
+            finally { try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch (Exception) { } }
+        }
+    }
+
+    public class PageReunir : Page
+    {
+        public override string Nom { get { return "Réunir en un seul PDF"; } }
+        public override string Resume { get { return "Plusieurs documents, un seul fichier"; } }
+        public readonly DataGridView Liste; public List<AReunir> Tous = new List<AReunir>(); readonly Button creer, ouvrir; public string Dernier;
+
+        public PageReunir()
+        {
+            haut.Controls.Add(Ui.Ligne(Ui.Principal("Ajouter des fichiers...", delegate { string[] f = Ui.ChoisirFichiers(FindForm(), "Choisissez les fichiers à réunir", "PDF, photos et documents|*.pdf;*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.doc;*.docx;*.docm;*.odt;*.rtf;*.ppt;*.pptx;*.pptm;*.pps;*.ppsx;*.odp", true, ""); if (f != null) Ajouter(f); }),
+                Ui.Simple("Monter", delegate { Deplacer(-1); }), Ui.Simple("Descendre", delegate { Deplacer(1); }), Ui.Simple("Retirer de la liste", delegate { int i = Choisi(); if (i < 0) return; Tous.RemoveAt(i); Afficher(Math.Min(i, Tous.Count - 1)); }), Ui.Simple("Tout retirer", delegate { Tous.Clear(); Afficher(-1); })));
+            etat.Text = "Les pages se suivront dans l'ordre de la liste. Vos fichiers ne sont pas modifiés."; Liste = Ui.Grille(false, "", new Colonne("", 0, 40, true), new Colonne("Fichier", 55, 0, false), new Colonne("Taille", 0, 80, true), new Colonne("Résultat", 45, 0, false));
+            Liste.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) Ui.OuvrirFichier(this, ((AReunir)Liste.Rows[e.RowIndex].Tag).Chemin, false); }; Liste.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Control && (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down)) { Deplacer(e.KeyCode == Keys.Up ? -1 : 1); e.Handled = true; } };
+            zone.Controls.Add(Liste); Func<object, string> chemin = delegate(object o) { return o is AReunir ? ((AReunir)o).Chemin : null; }; Enrichir(Liste, 1, false, chemin); AvecApercu(chemin, Liste); Montrer(Liste, false, "Ajoutez les fichiers à réunir.");
+            ouvrir = Ui.Simple("Ouvrir le PDF créé", delegate { Ui.OuvrirFichier(this, Dernier, false); }); ouvrir.Enabled = false; boutonsBas.Controls.Add(ouvrir); creer = Ui.Principal("Créer le PDF", delegate { Creer(); }); boutonsBas.Controls.Add(creer); Afficher(-1);
+        }
+        int Choisi() { AReunir a = Ui.Choisi(Liste) as AReunir; if (a == null) Ui.Dire(this, "Cliquez d'abord sur un fichier de la liste."); return a == null ? -1 : Tous.IndexOf(a); }
+        public void Deplacer(int de) { int i = Choisi(), j = i + de; if (i < 0 || j < 0 || j >= Tous.Count || Occupe) return; AReunir a = Tous[i]; Tous.RemoveAt(i); Tous.Insert(j, a); Afficher(j); }
+        public override void Deposer(string[] f) { Ajouter(f); }
+        public void Ajouter(string[] f)
+        {
+            if (Occupe) return; List<string> l = new List<string>(), refus = new List<string>();
+            foreach (string x in f) { if (Directory.Exists(x)) try { string[] d = Directory.GetFiles(x).Where(MoteurReunir.Connait).Where(y => !Path.GetFileName(y).StartsWith("~$")).ToArray(); Array.Sort(d, Natif.Compare); l.AddRange(d); } catch (Exception) { refus.Add(Path.GetFileName(x)); } else if (File.Exists(x) && MoteurReunir.Connait(x)) l.Add(Path.GetFullPath(x)); else refus.Add(Path.GetFileName(x)); }
+            if (l.Count > 300) { Ui.Dire(this, "Cela fait " + l.Count + " fichiers. Choisissez-en 300 au plus."); return; } int avant = Tous.Count; foreach (string x in l) Tous.Add(new AReunir { Chemin = x, Taille = new FileInfo(x).Length }); Afficher(Tous.Count > avant ? avant : -1);
+            if (refus.Count > 0) Ui.Dire(this, "Seuls les PDF, les photos JPG ou PNG et les documents Word, PowerPoint ou LibreOffice peuvent être réunis. Non ajouté : " + string.Join(", ", refus.Take(6).ToArray()) + (refus.Count > 6 ? "..." : "") + ".");
+        }
+        void Afficher(int choisi)
+        {
+            Liste.Rows.Clear(); int n = 0; Liste.Rows.AddRange(Tous.Select(a => { DataGridViewRow r = Ui.Rang(Liste, a, (++n).ToString(), a.Nom, Format.Taille(a.Taille), a.Avis); r.Cells[0].Style.ForeColor = Ui.Gris; r.Cells[3].Style.ForeColor = a.Rate ? Ui.Corail : Ui.Gris; r.Cells[3].ToolTipText = a.Avis; return r; }).ToArray());
+            Montrer(Liste, Tous.Count > 0, "Ajoutez les fichiers à réunir."); Liste.ClearSelection(); if (choisi >= 0 && choisi < Liste.Rows.Count) { Liste.Rows[choisi].Selected = true; try { if (!Liste.Rows[choisi].Displayed) Liste.FirstDisplayedScrollingRowIndex = Math.Max(0, choisi - 2); } catch (Exception) { } }
+            total.Text = Tous.Count == 0 ? "" : Format.Pluriel(Tous.Count, "fichier", "fichiers") + ", " + Format.Taille(Tous.Sum(a => a.Taille)); Ui.Activer(creer, Tous.Count > 0, Ui.Lagon);
+        }
+        protected override void Interrompu() { Afficher(-1); }
+        void Creer() { if (Occupe || Tous.Count == 0) return; string p = Ui.OuEnregistrer(FindForm(), "Où créer le PDF ?", "PDF|*.pdf", Path.GetDirectoryName(Tous[0].Chemin), Tous.Count == 1 ? Path.GetFileNameWithoutExtension(Tous[0].Chemin) + ".pdf" : "Documents réunis.pdf"); if (p != null) Creer(p); }
+        public void Creer(string but)
+        {
+            if (Tous.Any(a => a.Chemin.Equals(but, StringComparison.OrdinalIgnoreCase))) { Ui.Dire(this, "Ce nom est celui d'un des fichiers à réunir. Choisissez-en un autre, pour ne pas le perdre."); return; }
+            List<AReunir> l = Tous.ToList(); Convertisseur c = Convertisseur.Presents().FirstOrDefault(); string echec = null;
+            Travailler("Préparation...", delegate(Suivi s) { try { MoteurReunir.Resultat r = MoteurReunir.Faire(l, c, s); string t = but + ".en-cours"; File.WriteAllBytes(t, r.Octets); if (File.Exists(but)) File.Delete(but); File.Move(t, but); r.Octets = null; return r; } catch (PasPossible e) { echec = e.Message; return null; } }, delegate(object o)
+            {
+                Afficher(-1); MoteurReunir.Resultat r = (MoteurReunir.Resultat)o; if (r == null) { etat.Text = "Aucun PDF créé."; Ui.Dire(this, echec); return; }
+                Dernier = but; ouvrir.Enabled = true; etat.Text = "« " + Path.GetFileName(but) + " » est créé : " + Format.Pluriel(r.Pages, "page", "pages") + ", " + Format.Taille(new FileInfo(but).Length) + "." + (r.Signe ? " La signature électronique d'un des PDF ne compte plus dans le nouveau fichier." : "");
+            });
+        }
+    }
+
     // ================================================================ Fenêtre principale
 
     public class BoutonMenu : Control
     {
-        public string Titre2, Resume; public bool Actif, Court; bool survol;
+        public string Titre2, Icone; public int Famille; public bool Actif; bool survol;
         public BoutonMenu()
         {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable, true); Cursor = Cursors.Hand; TabStop = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true); Cursor = Cursors.Hand; TabStop = true;
         }
         protected override void OnMouseEnter(EventArgs e) { survol = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { survol = false; Invalidate(); base.OnMouseLeave(e); }
@@ -6513,46 +7646,36 @@ else { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.
         protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) OnClick(EventArgs.Empty); base.OnKeyDown(e); }
         protected override void OnPaint(PaintEventArgs e)
         {
-            Color fond = Actif ? Ui.Fond : survol || Focused ? Color.FromArgb(0, 128, 140) : Ui.Lagon, encre = Actif ? Ui.Encre : Color.White;
-            e.Graphics.Clear(fond);
-            if (Actif) using (SolidBrush b = new SolidBrush(Ui.Corail)) e.Graphics.FillRectangle(b, 0, 0, Ui.P(5), Height);
-            TextFormatFlags t = TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
-            if (Court) { using (Font g = new Font("Segoe UI", 10f, Actif ? FontStyle.Bold : FontStyle.Regular)) TextRenderer.DrawText(e.Graphics, Titre2, g, new Rectangle(Ui.P(18), 0, Width - Ui.P(24), Height), encre, t | TextFormatFlags.VerticalCenter); return; }
-            using (Font g = new Font("Segoe UI", 10.5f, FontStyle.Bold)) TextRenderer.DrawText(e.Graphics, Titre2, g, new Rectangle(Ui.P(18), Ui.P(3), Width - Ui.P(24), Ui.P(22)), encre, t);
-            using (Font p = new Font("Segoe UI", 8.5f)) TextRenderer.DrawText(e.Graphics, Resume, p, new Rectangle(Ui.P(18), Ui.P(23), Width - Ui.P(24), Ui.P(20)), Actif ? Ui.Gris : Color.FromArgb(214, 238, 240), t);
+            Graphics g = e.Graphics; g.Clear(Ui.Menu); if (Actif || survol || Focused && ShowFocusCues) Rond.Remplir(g, new Rectangle(0, 0, Width, Height), Ui.P(9), Actif ? Ui.Carte : Ui.MenuVif, Color.Empty, 0);
+            Icones.Dessiner(g, Icone, Ui.P(10), (Height - Ui.P(18)) / 2f, Ui.P(18), Actif ? Theme.Famille(Famille) : Theme.FamilleMenu(Famille), 2f);
+            using (Font p = new Font("Segoe UI", 10f, Actif ? FontStyle.Bold : FontStyle.Regular)) TextRenderer.DrawText(g, Titre2, p, new Rectangle(Ui.P(37), 0, Width - Ui.P(40), Height), Actif ? Ui.Encre : Ui.MenuEncre, TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         }
     }
 
     public class Fenetre : Form
     {
-        readonly Panel menu = new Panel(), centre = new Panel(); readonly List<BoutonMenu> boutons = new List<BoutonMenu>();
-        readonly Dictionary<int, Page> pages = new Dictionary<int, Page>(); readonly Func<Page>[] fabrique;
+        readonly Panel menu = new Panel(), centre = new Panel(); readonly List<BoutonMenu> boutons = new List<BoutonMenu>(); readonly List<Label> titres = new List<Label>(); readonly BoutonMenu mode = new BoutonMenu();
+        readonly Dictionary<int, Page> pages = new Dictionary<int, Page>(); readonly Dictionary<int, Func<Page>> fabrique;
         public Page Courante; readonly ToolTip bulles = new ToolTip(); readonly System.Windows.Forms.Timer facteur = new System.Windows.Forms.Timer();
-        // Ordre d'affichage du menu : un groupe par ligne
-        static readonly int[][] ordre = { new[] { 14 }, new[] { 0, 1, 2, 15, 3 }, new[] { 4, 16, 5, 6, 7, 8 }, new[] { 9, 10, 11, 17, 18 }, new[] { 12, 13 } };
+        // Ordre d'affichage du menu : une famille par ligne
+        static readonly int[][] ordre = { new[] { 14 }, new[] { 0, 1, 2, 19, 15, 3 }, new[] { 4, 16, 5, 6, 7, 8, 9, 10 }, new[] { 11, 17, 18, 12 } }; static readonly string[] familles = { null, "MES DOCUMENTS", "RANGER", "MON PC" };
 
         public Fenetre()
         {
-            using (Graphics g = CreateGraphics()) Ui.K = Math.Max(1f, g.DpiX / 96f);
-            Text = Ui.Nom; Font = new Font("Segoe UI", 10f); BackColor = Ui.Fond; ForeColor = Ui.Encre;
+            using (Graphics g = CreateGraphics()) Ui.K = Math.Max(1f, g.DpiX / 96f); Theme.Appliquer();
+            Text = Ui.Nom; Font = new Font("Segoe UI", 10f); KeyPreview = true;
             Rectangle e = Screen.PrimaryScreen.WorkingArea;
-            Size = new Size(Math.Min(Ui.P(1240), e.Width), Math.Min(Ui.P(780), e.Height)); MinimumSize = new Size(Math.Min(Ui.P(1040), e.Width), Math.Min(Ui.P(660), e.Height)); StartPosition = FormStartPosition.CenterScreen;
+            Size = new Size(Math.Min(Ui.P(1280), e.Width), Math.Min(Ui.P(800), e.Height)); MinimumSize = new Size(Math.Min(Ui.P(1040), e.Width), Math.Min(Ui.P(660), e.Height)); StartPosition = FormStartPosition.CenterScreen;
             Icon = Icone.Lire();
-            fabrique = new Func<Page>[] { delegate { return new PageRecherche(); }, delegate { return new PageVersions(); }, delegate { return new PagePdf(); }, delegate { PageEditeur p = new PageEditeur(); p.Menu = delegate(bool oui) { menu.Visible = oui; }; return p; },
-                delegate { return new PageDoublons(); }, delegate { return new PageCarte(); }, delegate { return new PageRenommer(); }, delegate { return new PageRegrouper(); }, delegate { return new PagePhotos(); },
-                delegate { return new PageComparer(); }, delegate { PageSauvegarde p = new PageSauvegarde(); p.Change = delegate { boutons[10].Resume = MoteurSauvegarde.Resume(); boutons[10].Invalidate(); }; return p; }, delegate { return new PageBilan(); }, delegate { PageNettoyage p = new PageNettoyage(); p.Oublier = Oublier; p.ToutLibre = delegate { return !pages.Values.Any(x => x.Occupe); }; return p; }, delegate { PageMiseAJour p = new PageMiseAJour(); p.ToutLibre = delegate { return !pages.Values.Any(x => x.Occupe && x != p); }; return p; },
-                delegate { PageAccueil p = new PageAccueil(); p.Aller = delegate(Choisie c) { Page q = Aller(c.Page); if (c.Cas >= 0) ((PageDepannage)q).Choisir(c.Cas); }; p.Recevoir = delegate(string[] f) { Envoi.Proposer(this, f); }; return p; }, delegate { return new PageAlleger(); }, delegate { return new PageRessemblance(); }, delegate { return new PageDepannage(); }, delegate { return new PageWifi(); } };
-            string[,] noms = { { "Recherche", "Un nom de fichier, un mot" }, { "Deux versions", "Ce qui a changé dans un document" }, { "Conversion en PDF", "Tout un dossier d'un seul coup" }, { "Éditeur PDF", "Modifier, fusionner, signer" },
-                { "Doublons, gros fichiers", "Récupérer de la place" }, { "Carte du disque", "Les dossiers les plus lourds" }, { "Renommeur", "Plusieurs fichiers d'un coup" }, { "Regrouper par mot", "Un dossier par mot commun" }, { "Trieur de photos", "Par année et par mois" },
-                { "Comparateur", "PC et clé USB côte à côte" }, { "Sauvegarde", MoteurSauvegarde.Resume() }, { "Bilan du PC", "Place, santé, démarrage" }, { "Nettoyage", "Effacer les traces" }, { "Chercher une mise à jour", "Version du " + Edition.Date },
-                { "Accueil", "Que voulez-vous faire ?" }, { "Alléger un fichier", "Trop lourd pour un mail" }, { "Photos ressemblantes", "Rafales, photos ratées" }, { "Dépannage", "Imprimante, internet, son" }, { "Code Wi-Fi", "Pour un invité" } };
-            menu.Dock = DockStyle.Left; menu.Width = Ui.P(232); menu.BackColor = Ui.Lagon; menu.AutoScroll = true; centre.Dock = DockStyle.Fill; centre.BackColor = Ui.Fond;
-            for (int i = 0; i < fabrique.Length; i++)
-            {
-                BoutonMenu b = new BoutonMenu { Titre2 = noms[i, 0], Resume = noms[i, 1] };
-                int n = i; b.Click += delegate { Aller(n); }; boutons.Add(b); menu.Controls.Add(b); bulles.SetToolTip(b, noms[i, 1]);
-            }
-            PlacerMenu(); menu.Resize += delegate { PlacerMenu(); };
+            fabrique = new Dictionary<int, Func<Page>> { { 0, () => new PageRecherche() }, { 1, () => new PageVersions() }, { 2, () => new PagePdf() }, { 4, () => new PageDoublons() }, { 5, () => new PageCarte() }, { 6, () => new PageRenommer() }, { 7, () => new PageRegrouper() }, { 8, () => new PagePhotos() }, { 9, () => new PageComparer() }, { 11, () => new PageBilan() }, { 15, () => new PageAlleger() }, { 16, () => new PageRessemblance() }, { 17, () => new PageDepannage() }, { 18, () => new PageWifi() }, { 19, () => new PageReunir() },
+                { 3, delegate { PageEditeur p = new PageEditeur(); p.Menu = delegate(bool oui) { menu.Visible = oui; }; return p; } }, { 10, delegate { PageSauvegarde p = new PageSauvegarde(); p.Change = Bulles; return p; } },
+                { 12, delegate { PageNettoyage p = new PageNettoyage(); p.Oublier = Oublier; p.ToutLibre = delegate { return !pages.Values.Any(x => x.Occupe); }; return p; } }, { 13, delegate { PageMiseAJour p = new PageMiseAJour(); p.ToutLibre = delegate { return !pages.Values.Any(x => x.Occupe && x != p); }; return p; } },
+                { 14, delegate { PageAccueil p = new PageAccueil(); p.Aller = Suivre; p.Recevoir = delegate(string[] f) { Envoi.Proposer(this, f); }; p.Fouiller = delegate(string t) { ((PageRecherche)Aller(0)).Fouiller(t); }; return p; } } };
+            menu.Dock = DockStyle.Left; menu.Width = Ui.P(222); centre.Dock = DockStyle.Fill; foreach (string f in familles) { Label l = new Label { Text = f ?? "", UseMnemonic = false, Font = new Font("Segoe UI", 8f, FontStyle.Bold), TextAlign = ContentAlignment.BottomLeft, Visible = f != null }; titres.Add(l); menu.Controls.Add(l); }
+            for (int i = 0; i < Catalogue.Combien; i++) { Fiche f = Catalogue.Numero(i); BoutonMenu b = new BoutonMenu { Titre2 = f.Menu, Icone = f.Icone, Famille = f.Famille }; int n = i; b.Click += delegate { Aller(n); }; boutons.Add(b); menu.Controls.Add(b); }
+            mode.Click += delegate { ChangerMode(); }; menu.Controls.Add(mode); menu.AutoScroll = true; Teindre(); Bulles(); PlacerMenu(); menu.Resize += delegate { PlacerMenu(); };
+            // Échap ramène à l'accueil, sauf pendant une saisie.
+            KeyDown += delegate(object s, KeyEventArgs k) { if (k.KeyCode == Keys.Escape && Courante != null && !(Courante is PageAccueil) && !(Courante is PageEditeur) && !Courante.Occupe && !(ActiveControl is TextBoxBase)) { k.Handled = true; Aller(Numeros.Accueil); } };
             Controls.Add(centre); Controls.Add(menu);
             Shown += delegate { WindowState = FormWindowState.Normal; TopMost = true; TopMost = false; Activate(); };
             FormClosing += delegate(object s, FormClosingEventArgs a)
@@ -6568,19 +7691,34 @@ else { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.
             facteur.Interval = 500; facteur.Tick += delegate { if (Ui.SansQuestion || !Visible || OwnedForms.Length > 0) return; string[] f = ClicDroit.Prendre(); if (f == null) return; if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; TopMost = true; TopMost = false; Activate(); facteur.Stop(); try { Envoi.Proposer(this, f); } finally { facteur.Start(); } }; facteur.Start();
         }
 
-        // Deux lignes par outil quand il y a la place, une seule sinon.
+        void Suivre(Choisie c) { Page q = Aller(c.Page); if (c.Cas >= 0) ((PageDepannage)q).Choisir(c.Cas); }
+        void Bulles() { for (int i = 0; i < boutons.Count; i++) bulles.SetToolTip(boutons[i], i == 10 ? MoteurSauvegarde.Resume() : Catalogue.Numero(i).Resume); }
+        void Teindre()
+        {
+            BackColor = centre.BackColor = Ui.Fond; ForeColor = Ui.Encre; menu.BackColor = Ui.Menu; foreach (Label l in titres) { l.ForeColor = Ui.MenuGris; l.BackColor = Ui.Menu; } mode.Titre2 = Theme.Nuit ? "Mode jour" : "Mode nuit"; mode.Icone = Theme.Nuit ? "soleil" : "lune"; foreach (Control c in menu.Controls) c.Invalidate(); if (IsHandleCreated) Theme.Titre(this);
+        }
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.Titre(this); }
+
+        // Les pages sont refaites aux nouvelles couleurs. L'éditeur PDF, lui, reste ouvert.
+        public void ChangerMode()
+        {
+            Page p = pages.Values.FirstOrDefault(x => x.Occupe); if (p != null) { Ui.Dire(this, "« " + p.Nom + " » n'a pas fini. Attendez la fin, puis changez de mode."); return; }
+            int ici = pages.First(x => x.Value == Courante).Key; Cursor = Cursors.WaitCursor; Theme.Garder(!Theme.Nuit); foreach (int k in pages.Where(x => !(x.Value is PageEditeur)).Select(x => x.Key).ToList()) { Page q = pages[k]; pages.Remove(k); centre.Controls.Remove(q); q.Dispose(); }
+            PageEditeur e = pages.Values.OfType<PageEditeur>().FirstOrDefault(); if (e != null) e.Teindre(); Teindre(); Aller(ici); Cursor = Cursors.Default;
+        }
+
         void PlacerMenu()
         {
-            int ecart = Ui.P(8), libre = menu.Height - ecart * (ordre.Length + 1), pas = libre / boutons.Count; if (menu.Height < Ui.P(200)) return; bool court = pas < Ui.P(42);
-            pas = court ? Math.Max(Ui.P(28), Math.Min(Ui.P(36), pas)) : Math.Min(Ui.P(45), pas); bool defile = pas * boutons.Count > libre; int large = menu.Width - (defile ? SystemInformation.VerticalScrollBarWidth : 0), y = ecart + menu.AutoScrollPosition.Y;
-            foreach (int[] g in ordre) { foreach (int n in g) { boutons[n].Court = court; boutons[n].SetBounds(0, y, large, pas - Ui.P(1)); boutons[n].Invalidate(); y += pas; } y += ecart; }
+            if (menu.Height < Ui.P(200)) return; int m = Ui.P(10), th = Ui.P(24), n = boutons.Count + 1, libre = menu.Height - Ui.P(22) - 3 * th - Ui.P(8), pas = Math.Max(Ui.P(24), Math.Min(Ui.P(34), libre / n)); bool defile = pas * n > libre; int large = menu.Width - 2 * m - (defile ? SystemInformation.VerticalScrollBarWidth : 0), y = Ui.P(10) + menu.AutoScrollPosition.Y;
+            for (int f = 0; f < ordre.Length; f++) { if (f > 0) { titres[f].SetBounds(m + Ui.P(8), y, large - Ui.P(8), th - Ui.P(3)); y += th; } foreach (int b in ordre[f]) { boutons[b].SetBounds(m, y, large, pas - Ui.P(1)); y += pas; } }
+            y = Math.Max(y + Ui.P(8), menu.Height - 2 * pas - Ui.P(12)); mode.SetBounds(m, y, large, pas - Ui.P(1)); boutons[13].SetBounds(m, y + pas, large, pas - Ui.P(1));
         }
 
         // Après un nettoyage : les autres pages repartent de zéro.
         void Oublier()
         {
             foreach (int k in pages.Where(x => x.Value != Courante && !(x.Value is PageEditeur)).Select(x => x.Key).ToList()) { Page p = pages[k]; pages.Remove(k); centre.Controls.Remove(p); p.Dispose(); }
-            boutons[10].Resume = MoteurSauvegarde.Resume(); boutons[10].Invalidate();
+            Bulles();
         }
 
         public Page Aller(int n)

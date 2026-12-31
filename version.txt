@@ -1,7 +1,11 @@
-numero=4
+numero=5
 date=31/12/2026
-taille=3649234
-empreinte=94c76242b1d12236ebcf1a39f94ba44cd7e663395b719e559d5b9950bc3e93d9
+taille=3823569
+empreinte=8f8a5cac81f406c7cdaebc42933da3b4ec48608be1a97901dd6441ae0bd1f912
 
-Une vraie icône : cliquez sur « Mettre l'icône sur le Bureau », en bas de la page d'accueil.
-La même icône s'affiche sur la fenêtre et dans la barre des tâches.
+Nouveau visuel, avec un bouton « Mode nuit » ou « Mode jour » en bas du menu.
+Accueil : tapez votre problème ou un nom de fichier dans la barre, le bon outil s'ouvre.
+Listes : clic sur un titre de colonne pour trier, clic droit sur un fichier, aperçu à droite.
+Recherche : filtres par type et par date. Doublons : « Garder » ou « Effacer » pour chaque copie.
+Nouvel outil « Réunir en un PDF ». Sauvegarde : rappel à régler, « Récupérer un fichier ».
+Bilan : un bouton pour corriger au bout de chaque ligne, et les pilotes.

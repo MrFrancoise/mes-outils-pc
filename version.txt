@@ -1,0 +1,7 @@
+numero=2
+date=31/12/2026
+taille=3221620
+empreinte=3803df2832bf760f2a0191245fce4becdc0e57633d630769ecf159fdc1d9376f
+
+L'éditeur PDF s'ouvre dans la fenêtre du programme.
+Un bouton cherche et installe les mises à jour.

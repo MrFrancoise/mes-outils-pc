@@ -1,13 +1,7 @@
-numero=3
+numero=4
 date=31/12/2026
-taille=3360755
-empreinte=eaea59031bbcdcb14e943dd1903c3f0af4b4f0e36522a7a1cb395301944e4430
+taille=3649234
+empreinte=94c76242b1d12236ebcf1a39f94ba44cd7e663395b719e559d5b9950bc3e93d9
 
-Une page d'accueil : « Que voulez-vous faire ? »
-Alléger un PDF, des photos ou un document pour un mail.
-Dépannage : imprimante, internet, son, barre des tâches, logiciel bloqué.
-Photos presque identiques et photos ratées.
-Code Wi-Fi avec un QR code pour les invités.
-Recherche dans les PDF scannés.
-Envoi de fichiers par un clic droit, à activer sur la page d'accueil.
-Ouverture plus rapide à partir de la deuxième fois.
+Une vraie icône : cliquez sur « Mettre l'icône sur le Bureau », en bas de la page d'accueil.
+La même icône s'affiche sur la fenêtre et dans la barre des tâches.

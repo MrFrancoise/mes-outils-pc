@@ -5,7 +5,7 @@ echo.
 echo   Ouverture de Mes outils PC, quelques secondes...
 echo   Si une fenetre noire reste ouverte derriere, laissez-la : elle se fermera avec le programme.
 set "MES_OUTILS_PC=%~f0"
-start "Mes outils PC" powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "$t = [IO.File]::ReadAllText($env:MES_OUTILS_PC,[Text.Encoding]::UTF8); & ([scriptblock]::Create($t.Substring(0,$t.LastIndexOf('::DONNEES'))))"
+start "Mes outils PC" powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "$f = New-Object IO.FileInfo $env:MES_OUTILS_PC; $k = $env:LOCALAPPDATA + '\MesOutilsPC\programme\' + $f.Length + '-' + $f.LastWriteTimeUtc.Ticks + '.dll'; if ([IO.File]::Exists($k)) { try { [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($k)) } catch { [IO.File]::Delete($k) } }; if ('MesOutilsPC.Programme' -as [type]) { [MesOutilsPC.Programme]::Lancer() } else { $t = [IO.File]::ReadAllText($env:MES_OUTILS_PC,[Text.Encoding]::UTF8); & ([scriptblock]::Create($t.Substring(0,$t.LastIndexOf('::DONNEES')))) }"
 if errorlevel 1 pause
 exit /b
 #>
@@ -963,13 +963,13 @@ namespace MesOutilsPC
         }
     }
     // Le numéro augmente d'un à chaque version publiée.
-    public static class Edition { public const int Numero = 2; public const string Date = "31/12/2026"; }
+    public static class Edition { public const int Numero = 3; public const string Date = "31/12/2026"; }
 
     // ================================================================ Lecture du texte d'un PDF
 
     public class PdfProtege : Exception { }
 
-    public class LecteurPdf
+    public partial class LecteurPdf
     {
         sealed class Nom { public string V; }
         sealed class Mot { public string V; }
@@ -1676,6 +1676,7 @@ namespace MesOutilsPC
                                 if (mt != null && mt.Count >= 6) for (int i = 0; i < 6; i++) mf[i] = Nb(Resoudre(mt[i]), 0);
                                 Executer(Decoder(f), Dico(Cle(f.D, "Resources")) ?? res, Fois(mf, s.M), prof + 1);
                             }
+                            else if (f != null && taillesImages != null && f.Src == data) NoterImage(f.N, s.M);
                         }
                         break;
                     case "ID":      // image dans le texte de la page : on saute jusqu'à sa fin
@@ -1765,7 +1766,7 @@ namespace MesOutilsPC
     }
     // ================================================================ Lecture des documents
 
-    public enum Lu { Bien, SansTexte, Protege, Illisible, TropGros }
+    public enum Lu { Bien, SansTexte, Protege, Illisible, TropGros, Vide }
 
     public class Document
     {
@@ -2077,7 +2078,7 @@ namespace MesOutilsPC
 
     public class Passage { public string Ou = "", Texte; public List<int[]> Marques = new List<int[]>(); public int Position, Mots; }
     public class Trouvaille { public Document Doc; public Fichier Fichier; public int Nombre; public bool DansNom, Dossier; public List<Passage> Passages = new List<Passage>(); }
-    public class ResultatRecherche { public List<Trouvaille> Trouves = new List<Trouvaille>(); public bool NomsSeulement; public string Ou = ""; public int DossiersFermes, Regardes, Lus, Total, EnLigne, SansTexte, Proteges, Illisibles; }
+    public class ResultatRecherche { public List<Document> Scans = new List<Document>(); public List<Trouvaille> Trouves = new List<Trouvaille>(); public bool NomsSeulement; public string Ou = ""; public int DossiersFermes, Regardes, Lus, Total, EnLigne, SansTexte, Proteges, Illisibles; }
 
     public class MoteurRecherche
     {
@@ -2157,7 +2158,7 @@ namespace MesOutilsPC
             }
 
             s.Dire("Recherche dans les textes...", -1);
-            res.Lus = tous.Count(x => x.Value.Resultat == Lu.Bien); res.SansTexte = tous.Count(x => x.Value.Resultat == Lu.SansTexte);
+            res.Lus = tous.Count(x => x.Value.Resultat == Lu.Bien); res.SansTexte = tous.Count(x => x.Value.Resultat == Lu.SansTexte || x.Value.Resultat == Lu.Vide); res.Scans = tous.Where(x => x.Value.Resultat == Lu.SansTexte && x.Key.Extension == ".pdf").Select(x => x.Value).OrderBy(d => d.Taille).ToList();
             res.Proteges = tous.Count(x => x.Value.Resultat == Lu.Protege); res.Illisibles = tous.Count(x => x.Value.Resultat == Lu.Illisible || x.Value.Resultat == Lu.TropGros);
             res.Trouves = tous.AsParallel().Select(x => Examiner(x.Key, x.Value, termes)).Where(t => t != null).ToList().Concat(parNom)
                 .OrderByDescending(t => t.Dossier).ThenByDescending(t => t.DansNom).ThenByDescending(t => t.Passages.Count > 0 ? t.Passages[0].Mots : 0).ThenByDescending(t => t.Nombre).ThenByDescending(t => t.Fichier.Modifie).ToList();
@@ -2232,7 +2233,7 @@ namespace MesOutilsPC
         public readonly MoteurRecherche Moteur = new MoteurRecherche();
         readonly TextBox mots = new TextBox(); public readonly CheckBox Noms = new CheckBox(); readonly ChoixLieu lieu; readonly DataGridView liste; readonly RichTextBox passages = new RichTextBox();
         readonly SplitContainer partage = new SplitContainer();
-        public ResultatRecherche Resultat;
+        public ResultatRecherche Resultat; public readonly Button LireScans;
 
         public PageRecherche()
         {
@@ -2255,6 +2256,7 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             partage.Panel1.Controls.Add(liste); partage.Panel2.Controls.Add(passages);
             zone.Controls.Add(partage);
             Montrer(partage, false, "Tapez un ou plusieurs mots, puis cliquez sur « Chercher ».");
+            LireScans = Ui.Bouton("Lire les PDF scannés", Ui.LagonClair, Ui.Encre, delegate { LancerScans(); }); LireScans.Visible = false; boutonsBas.Controls.Add(LireScans);
             boutonsBas.Controls.Add(Ui.Simple("Effacer la mémoire de recherche", delegate
             {
                 if (!Ui.Demander(this, "Effacer les textes gardés sur ce PC pour aller plus vite ?\n\nVos documents ne sont pas touchés. La prochaine recherche relira tout.")) return;
@@ -2264,6 +2266,7 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             boutonsBas.Controls.Add(Ui.Principal("Ouvrir", delegate { Ui.OuvrirFichier(this, Choisi(), false); }));
         }
 
+        public void Dans(string dossier) { lieu.Ajouter(dossier); etat.Text = "Tapez ce que vous cherchez dans ce dossier."; mots.Focus(); }
         public override void Ouverture() { mots.Focus(); }
         string Choisi() { Trouvaille t = Ui.Choisi(liste) as Trouvaille; return t == null ? null : t.Fichier.Chemin; }
         protected override void Interrompu() { Montrer(partage, false, "Recherche arrêtée. Ce qui a déjà été lu est gardé pour la prochaine fois."); }
@@ -2276,13 +2279,21 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             if (MoteurRecherche.Termes(demande).Count == 0) { Ui.Dire(this, "Tapez d'abord le mot à chercher, dans la case en haut à gauche."); return; }
             bool noms = Noms.Checked;
             if (!noms && l.Dossiers.Any(Lieux.EstGoogleDrive)) { Ui.Dire(this, "Ce disque est Google Drive : tout devrait être téléchargé. Choisissez un dossier de l'ordinateur."); return; }
-            Montrer(partage, false, "Recherche en cours..."); total.Text = "";
+            Montrer(partage, false, "Recherche en cours..."); total.Text = ""; LireScans.Visible = false; dernier = delegate { mots.Text = demande; Lancer(); };
             Travailler("Lecture des dossiers...", delegate(Suivi s) { ResultatRecherche x = Moteur.Chercher(demande, l.Dossiers, noms, s); x.Ou = l.Nom; return x; }, delegate(object o) { Afficher((ResultatRecherche)o); });
+        }
+
+        Action dernier;
+        public void LancerScans()
+        {
+            if (Occupe || Resultat == null || Resultat.Scans.Count == 0) return; List<Document> l = Resultat.Scans; long poids = l.Sum(d => d.Taille);
+            if (!Ui.Demander(this, "Lire " + Format.Pluriel(l.Count, "PDF scanné", "PDF scannés") + " (" + Format.Taille(poids) + ") ?\n\nWindows reconnaît le texte sur les images, sans rien envoyer sur internet. Comptez environ une seconde par page. Vous pouvez arrêter quand vous voulez, ce qui est lu reste lu." + (Traces.GarderTextes ? "" : "\n\nCe texte s'effacera à la fermeture du programme. Pour le garder, cochez « Garder le texte des documents lus » dans la page « Nettoyage »."))) return;
+            LireScans.Visible = false; Travailler("Lecture des PDF scannés...", delegate(Suivi s) { return Scans.Lire(l, Moteur.Memoire, s); }, delegate(object o) { dernier(); });
         }
 
         void Afficher(ResultatRecherche r)
         {
-            Resultat = r;
+            Resultat = r; LireScans.Visible = r.Scans.Count > 0; LireScans.Text = r.Scans.Count < 2 ? "Lire le PDF scanné" : "Lire les " + r.Scans.Count.ToString("N0", Format.Fr) + " PDF scannés";
             liste.Rows.Clear();
             liste.Rows.AddRange(r.Trouves.Take(1000).Select(t =>
             {
@@ -2331,6 +2342,83 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
             passages.AppendText(t);
         }
     }
+    // ================================================================ PDF scannés : la reconnaissance de texte de Windows, sur ce PC seulement
+
+    public static class Scans
+    {
+        // Une fabrique de lecteurs, remplacée pendant les essais. Un lecteur rend le texte d'un PDF, une page après l'autre séparées par \f.
+        public static Func<Func<string, Suivi, string>> Ouvrir = delegate { return new LecteurWindows().Lire; };
+
+        // Ces fonctions de Windows sont appelées sans en dépendre : si l'une manque, le reste du programme n'en souffre pas.
+        sealed class LecteurWindows
+        {
+            readonly Type fichier, pdf, flux, options, decodeur, image, resultat; readonly object moteur; readonly MethodInfo attendreValeur, attendreAction;
+            static Type T(string n, string famille) { return Type.GetType(n + ", " + famille + ", ContentType=WindowsRuntime", true); }
+            static MethodInfo M(Type t, string n, int parametres, bool statique) { return t.GetMethods(BindingFlags.Public | (statique ? BindingFlags.Static : BindingFlags.Instance)).First(m => m.Name == n && m.GetParameters().Length == parametres); }
+
+            public LecteurWindows()
+            {
+                try
+                {
+                    fichier = T("Windows.Storage.StorageFile", "Windows.Storage"); pdf = T("Windows.Data.Pdf.PdfDocument", "Windows.Data"); flux = T("Windows.Storage.Streams.InMemoryRandomAccessStream", "Windows.Storage.Streams"); options = T("Windows.Data.Pdf.PdfPageRenderOptions", "Windows.Data");
+                    decodeur = T("Windows.Graphics.Imaging.BitmapDecoder", "Windows.Graphics"); image = T("Windows.Graphics.Imaging.SoftwareBitmap", "Windows.Graphics"); resultat = T("Windows.Media.Ocr.OcrResult", "Windows.Foundation");
+                    Type ocr = T("Windows.Media.Ocr.OcrEngine", "Windows.Foundation"), langue = T("Windows.Globalization.Language", "Windows.Globalization");
+                    MethodInfo[] a = Assembly.Load("System.Runtime.WindowsRuntime, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089").GetType("System.WindowsRuntimeSystemExtensions", true).GetMethods().Where(m => m.Name == "AsTask" && m.GetParameters().Length == 1).ToArray();
+                    attendreValeur = a.First(m => m.IsGenericMethodDefinition && m.GetParameters()[0].ParameterType.Name == "IAsyncOperation`1"); attendreAction = a.First(m => !m.IsGenericMethodDefinition && m.GetParameters()[0].ParameterType.Name == "IAsyncAction");
+                    object fr = Activator.CreateInstance(langue, "fr"); if ((bool)M(ocr, "IsLanguageSupported", 1, true).Invoke(null, new[] { fr })) moteur = M(ocr, "TryCreateFromLanguage", 1, true).Invoke(null, new[] { fr });
+                    if (moteur == null) moteur = M(ocr, "TryCreateFromUserProfileLanguages", 0, true).Invoke(null, null);
+                }
+                catch (Exception e) { while (e.InnerException != null) e = e.InnerException; throw new IOException("La reconnaissance de texte de Windows ne répond pas (" + e.Message.Trim().TrimEnd('.') + ")."); }
+                if (moteur == null) throw new IOException("Windows n'a pas la reconnaissance de texte en français. Ajoutez-la : Paramètres, Heure et langue, Langue et région, puis « Français », « Options linguistiques », « Reconnaissance optique de caractères ».");
+            }
+
+            object Valeur(object operation, Type t) { Task x = (Task)attendreValeur.MakeGenericMethod(t).Invoke(null, new[] { operation }); if (!x.Wait(60000)) throw new TimeoutException(); return x.GetType().GetProperty("Result").GetValue(x, null); }
+            static object Lu(object o, string n) { return o.GetType().GetProperty(n).GetValue(o, null); }
+
+            public string Lire(string chemin, Suivi s)
+            {
+                object doc = Valeur(M(pdf, "LoadFromFileAsync", 1, true).Invoke(null, new[] { Valeur(M(fichier, "GetFileFromPathAsync", 1, true).Invoke(null, new object[] { chemin }), fichier) }), pdf);
+                uint n = Convert.ToUInt32(Lu(doc, "PageCount")); StringBuilder r = new StringBuilder();
+                for (uint i = 0; i < n && i < 1500; i++)
+                {
+                    s.Verifier(); s.Dire("page " + (i + 1) + " sur " + n, -1); if (i > 0) r.Append('\f'); object page = M(pdf, "GetPage", 1, false).Invoke(doc, new object[] { i }), m = Activator.CreateInstance(flux);
+                    try
+                    {
+                        object o = Activator.CreateInstance(options); o.GetType().GetProperty("DestinationWidth").SetValue(o, 1800u, null);
+                        Task t = (Task)attendreAction.Invoke(null, new[] { M(page.GetType(), "RenderToStreamAsync", 2, false).Invoke(page, new[] { m, o }) }); if (!t.Wait(60000)) throw new TimeoutException();
+                        object b = Valeur(M(decodeur, "GetSoftwareBitmapAsync", 0, false).Invoke(Valeur(M(decodeur, "CreateAsync", 1, true).Invoke(null, new[] { m }), decodeur), null), image);
+                        try { object x = Valeur(M(moteur.GetType(), "RecognizeAsync", 1, false).Invoke(moteur, new[] { b }), resultat); foreach (object l in (System.Collections.IEnumerable)Lu(x, "Lines")) r.Append(Lu(l, "Text")).Append('\n'); }
+                        finally { Fermer(b); }
+                    }
+                    finally { Fermer(m); Fermer(page); }
+                }
+                return r.ToString();
+            }
+            static void Fermer(object o) { IDisposable d = o as IDisposable; if (d != null) try { d.Dispose(); } catch (Exception) { } }
+        }
+
+        public class BilanScans { public int Lus, Vides, Rates; public bool Arrete; }
+
+        // Arrêter ne perd rien : ce qui est lu est gardé pour les recherches suivantes.
+        public static BilanScans Lire(List<Document> l, Memoire memoire, Suivi s)
+        {
+            BilanScans b = new BilanScans(); s.Dire("Préparation de la reconnaissance de texte...", -1); Func<string, Suivi, string> lire = Ouvrir(); int fait = 0;
+            try
+            {
+                foreach (Document d in l)
+                {
+                    fait++; string nom = Path.GetFileName(d.Chemin); Suivi t = new Suivi(); t.DoitArreter = s.DoitArreter; int k = fait; t.Avancement = delegate(string x, int p) { s.Dire("PDF scanné " + k + " sur " + l.Count + " : " + nom + ", " + x, (k - 1) * 100 / l.Count); };
+                    s.Dire("PDF scanné " + fait + " sur " + l.Count + " : " + nom, (fait - 1) * 100 / l.Count);
+                    try { d.Texte = Lecteur.Nettoyer(lire(d.Chemin, t)); if (d.Texte.Any(char.IsLetterOrDigit)) { d.Resultat = Lu.Bien; b.Lus++; } else { d.Resultat = Lu.Vide; b.Vides++; } }
+                    catch (Arret) { b.Arrete = true; break; }
+                    catch (Exception) { if (s.DoitArreter()) { b.Arrete = true; break; } b.Rates++; d.Resultat = Lu.Vide; d.Texte = ""; }
+                }
+            }
+            finally { memoire.Enregistrer(); }
+            return b;
+        }
+    }
+
     // ================================================================ Doublons et gros fichiers
 
     public class Groupe
@@ -3315,15 +3403,18 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
         void Vider() { Docs = new List<AConvertir>(); Liste.Rows.Clear(); Montrer(Liste, false, "Choisissez un dossier, puis cliquez sur « Lister les documents »."); if (convertir != null) Total(); }
         protected override void Interrompu() { Afficher(); }
 
+        HashSet<string> seulement;
+        // Des fichiers choisis un par un : le PDF se met à côté de chacun.
+        public void Recevoir(string[] f) { if (Occupe || f.Length == 0) return; ou.SelectedIndex = 1; Source.Case.Text = Path.GetDirectoryName(Path.GetFullPath(f[0])); seulement = new HashSet<string>(f.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase); Lister(); }
         public void Lister()
         {
             string d = Source.Chemin; if (Occupe) return;
             if (!Directory.Exists(d)) { Ui.Dire(this, "Ce dossier est introuvable."); return; }
             if (Parcours.EstProtege(d)) { Ui.Dire(this, "Ce dossier appartient à Windows ou à vos logiciels. Choisissez-en un autre."); return; }
-            bool s1 = sous.Checked, part = ou.SelectedIndex == 0; Vider();
+            HashSet<string> voulus = seulement; seulement = null; bool s1 = sous.Checked && voulus == null, part = ou.SelectedIndex == 0; Vider();
             Travailler("Lecture du dossier...", delegate(Suivi s) { return MoteurPdf.Lister(d, s1, part, s); }, delegate(object o)
             {
-                Docs = (List<AConvertir>)o; Afficher();
+                Docs = (List<AConvertir>)o; if (voulus != null) Docs = Docs.Where(x => voulus.Contains(x.F.Chemin)).ToList(); Afficher();
                 etat.Text = Format.Pluriel(Docs.Count, "document trouvé", "documents trouvés") + ", dont " + Docs.Count(x => x.AJour) + " avec un PDF déjà à jour. Vos documents d'origine ne sont pas modifiés.";
             });
         }
@@ -3591,7 +3682,7 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
         const string Marque = "::DONNEES";
         const int PortHabituel = 8765;              // celui de la version clé USB : le travail enregistré reste retrouvé
         Dictionary<string, byte[]> pages; System.Net.Sockets.TcpListener ecoute;
-        public Dictionary<string, byte[]> Composants = new Dictionary<string, byte[]>(); public volatile bool PdfOuvert;
+        public Dictionary<string, byte[]> Composants = new Dictionary<string, byte[]>(); public volatile bool PdfOuvert; public volatile string AOuvrir;
         public string Adresse; public int Demandes; public bool AutreAdresse { get { return Adresse != null && !Adresse.Contains(":" + PortHabituel + "/"); } }
 
         static Dictionary<string, byte[]> Charger()
@@ -3681,12 +3772,17 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
                 corps = new byte[0]; suite = true; p = "x.txt";
             }
             else if (m[0] != "GET" && m[0] != "HEAD") { corps = new byte[0]; etat = "405 Method Not Allowed"; }
+            else if (p == "/ouvrir")        // le PDF envoyé par le clic droit ou l'accueil, une seule fois
+            {
+                string f = AOuvrir; AOuvrir = null; corps = null; if (f != null && chezNous && Regex.IsMatch(debut, "\r\nX-Outils: *1 *\r\n", RegexOptions.IgnoreCase)) try { corps = File.ReadAllBytes(f); } catch (Exception) { }
+                if (corps == null) { corps = new byte[0]; etat = "404 Not Found"; } p = "x.pdf";
+            }
             else if (!pages.TryGetValue(p, out corps))
             {
                 if (Path.HasExtension(p)) { corps = Encoding.UTF8.GetBytes("introuvable"); etat = "404 Not Found"; p = "x.txt"; }
                 else { corps = pages["/index.html"]; p = "/index.html"; }
             }
-            if (p == "/index.html" && chezNous && corps.Length > 0) corps = SignatureGardee.Ajouter(corps);
+            if (p == "/index.html" && chezNous && corps.Length > 0) corps = SignatureGardee.Ajouter(corps, AOuvrir);
             byte[] h = Encoding.ASCII.GetBytes("HTTP/1.1 " + etat + "\r\nContent-Type: " + Genre(p) + "\r\nContent-Length: " + corps.Length + "\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: " + (suite ? "keep-alive" : "close") + "\r\n\r\n");
             s.Write(h, 0, h.Length); if (m[0] != "HEAD") s.Write(corps, 0, corps.Length); s.Flush();
             return suite;
@@ -3703,16 +3799,17 @@ Noms.Text = "seulement les noms de fichiers et de dossiers (très rapide)"; Noms
         static string Lire() { lock (cle) try { string j = File.Exists(Fichier) ? File.ReadAllText(Fichier, Encoding.ASCII) : ""; return Correcte(j) ? j : ""; } catch (Exception) { return ""; } }
         public static void Effacer() { lock (cle) try { File.Delete(Fichier); } catch (Exception) { } }
 
-        const string Pont = @"<script>(function(){var J='@@',K='signature',P=IDBObjectStore.prototype,mettre=P.put;
+        const string Pont = @"<script>(function(){var J='@@',O='##',K='signature',P=IDBObjectStore.prototype,mettre=P.put;
 function dire(u,c){try{fetch(u,{method:'POST',headers:{'X-Outils':'1'},body:c}).catch(function(){})}catch(e){}}
 P.put=function(v,c){var r=mettre.apply(this,arguments);try{if(c==='travail-en-cours')dire('/travail','');if(c===K&&v){var o={strokes:v.strokes||[],ratio:v.ratio};if(v.image){var b=v.image.bytes,t='';for(var i=0;i<b.length;i+=8192)t+=String.fromCharCode.apply(null,b.subarray(i,i+8192));o.image={bytes:btoa(t),w:v.image.w,h:v.image.h}}dire('/signature',JSON.stringify(o))}}catch(e){}return r};
 if(J)try{var S=JSON.parse(J);if(S.image)S.image.bytes=Uint8Array.from(atob(S.image.bytes),function(x){return x.charCodeAt(0)});
 var q=indexedDB.open('editeur-pdf',1);q.onupgradeneeded=function(){q.result.createObjectStore('docs')};q.onsuccess=function(){var d=q.result,t=d.transaction('docs','readwrite');t.oncomplete=t.onerror=t.onabort=function(){d.close()};mettre.call(t.objectStore('docs'),S,K)}}catch(e){}
+if(O)addEventListener('load',function(){var n=0,h=setInterval(function(){var i=document.querySelector('input[type=file]');if(!i){if(++n>100)clearInterval(h);return}clearInterval(h);setTimeout(function(){fetch('/ouvrir',{headers:{'X-Outils':'1'}}).then(function(r){return r.ok?r.blob():null}).then(function(b){if(!b)return;var d=new DataTransfer();d.items.add(new File([b],decodeURIComponent(O),{type:'application/pdf'}));i=document.querySelector('input[type=file]');i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}))})},300)},100)});
 document.currentScript.remove()})()</script>";
-        public static byte[] Ajouter(byte[] page)
+        public static byte[] Ajouter(byte[] page, string aOuvrir)
         {
             string h = Encoding.UTF8.GetString(page); int i = h.IndexOf("<head>", StringComparison.Ordinal);
-            return i < 0 ? page : Encoding.UTF8.GetBytes(h.Insert(i + 6, Pont.Replace("@@", Lire())));
+            return i < 0 ? page : Encoding.UTF8.GetBytes(h.Insert(i + 6, Pont.Replace("@@", Lire()).Replace("##", aOuvrir == null ? "" : Uri.EscapeDataString(Path.GetFileName(aOuvrir)).Replace("'", "%27"))));
         }
     }
 
@@ -3845,6 +3942,7 @@ document.currentScript.remove()})()</script>";
             Control c = Vue.Parent; if (c != null) c.BeginInvoke(new Action(delegate { if (!fini) Panne(g); }));
         }
 
+        public void Recharger() { try { MethodInfo m = noyau == null ? null : noyau.GetType().GetMethod("Reload", Type.EmptyTypes); if (m != null) m.Invoke(noyau, null); } catch (Exception) { } }
         public void Fermer(int attente)
         {
             if (fini) return; fini = true; delai.Stop(); delai.Dispose();
@@ -3885,6 +3983,13 @@ document.currentScript.remove()})()</script>";
 
         // Un clic dans le menu suffit : l'éditeur s'ouvre directement.
         public override void Ouverture() { if (!Ui.SansQuestion && Nav == null && !Impossible && !Occupe) Lancer(false); }
+
+        // Un PDF envoyé depuis l'accueil ou le clic droit.
+        public void OuvrirFichier(string chemin)
+        {
+            if (Nav != null && Serveur.PdfOuvert && !Ui.Demander(this, "Un PDF est déjà ouvert dans l'éditeur. Le remplacer par « " + Path.GetFileName(chemin) + " » ?\n\nCe qui n'est pas enregistré est perdu.")) return;
+            Serveur.AOuvrir = chemin; if (Nav != null) { Serveur.PdfOuvert = false; Nav.Recharger(); } else if (!Occupe) Lancer(Impossible);
+        }
 
         void Lancer(bool fenetre)
         {
@@ -5077,7 +5182,7 @@ document.currentScript.remove()})()</script>";
             Chercher = Ui.Principal("Chercher une mise à jour", delegate { LancerRecherche(); }); Installer = Ui.Bouton("Installer la mise à jour", Ui.Corail, Color.White, delegate { LancerInstallation(); });
             Revenir = Ui.Simple("Revenir à la version d'avant", delegate { LancerRetour(); }); Installer.Visible = false; Revenir.Visible = File.Exists(MiseAJour.Precedente);
             haut.Controls.Add(Ui.Ligne(Chercher, Installer, Revenir)); boutonsBas.Controls.Add(Ui.Simple("Ouvrir la page de téléchargement", delegate { Ui.Ouvrir(this, MiseAJour.PageWeb, ""); }));
-            etat.Text = "Le programme ne va sur internet que lorsque vous cliquez ici."; Montrer(rien, false, Ici);
+            etat.Text = "Le programme ne va sur internet que si vous le lui demandez."; Montrer(rien, false, Ici);
         }
         public override void Ouverture() { if (!Ui.SansQuestion) LancerRecherche(); }
 
@@ -5113,11 +5218,1220 @@ document.currentScript.remove()})()</script>";
         }
     }
 
+    // ================================================================ Alléger : des copies plus légères, l'original n'est jamais modifié
+
+    public class Niveau
+    {
+        public string Nom; public int Points, Cote, CotePhoto; public long Qualite; public double Densite;      // points par pouce, plus grand côté, qualité, bits par point au-delà desquels on recompresse
+        public override string ToString() { return Nom; }
+        public static readonly Niveau[] Tous = {
+            new Niveau { Nom = "Le plus léger, pour un mail", Points = 110, Cote = 1280, CotePhoto = 1600, Qualite = 60, Densite = 1.1 },
+            new Niveau { Nom = "Équilibré", Points = 160, Cote = 1900, CotePhoto = 2400, Qualite = 76, Densite = 1.8 },
+            new Niveau { Nom = "Belle qualité, pour imprimer", Points = 230, Cote = 2800, CotePhoto = 3600, Qualite = 86, Densite = 3.0 } };
+    }
+
+    public class PasPossible : Exception { public PasPossible(string m) : base(m) { } }
+
+    public static class Dessin
+    {
+        static readonly System.Drawing.Imaging.ImageCodecInfo codeur = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders().First(c => c.MimeType == "image/jpeg");
+        public static byte[] EnJpeg(Image i, long qualite)
+        {
+            using (System.Drawing.Imaging.EncoderParameters p = new System.Drawing.Imaging.EncoderParameters(1)) using (MemoryStream m = new MemoryStream())
+            { p.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, qualite); i.Save(m, codeur, p); return m.ToArray(); }
+        }
+        public static Bitmap Retailler(Image i, int l, int h, bool transparent)
+        {
+            Bitmap b = new Bitmap(l, h, transparent ? System.Drawing.Imaging.PixelFormat.Format32bppArgb : System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            using (Graphics g = Graphics.FromImage(b)) using (System.Drawing.Imaging.ImageAttributes a = new System.Drawing.Imaging.ImageAttributes())
+            {
+                if (!transparent) g.Clear(Color.White); a.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.DrawImage(i, new Rectangle(0, 0, l, h), 0, 0, i.Width, i.Height, GraphicsUnit.Pixel, a);
+            }
+            return b;
+        }
+        // Une photo a une foule de couleurs différentes. Un schéma ou une copie d'écran, très peu.
+        public static bool EstPhoto(Bitmap b)
+        {
+            HashSet<int> c = new HashSet<int>(); int n = 0, pas = Math.Max(1, (int)Math.Sqrt(b.Width * (double)b.Height / 6000));
+            for (int y = pas / 2; y < b.Height; y += pas) for (int x = pas / 2; x < b.Width; x += pas) { c.Add(b.GetPixel(x, y).ToArgb()); n++; }
+            return n > 0 && c.Count > n * 0.12;
+        }
+        public static bool Opaque(Bitmap b)
+        {
+            if (!Image.IsAlphaPixelFormat(b.PixelFormat)) return true;
+            int pas = Math.Max(1, (int)Math.Sqrt(b.Width * (double)b.Height / 40000));
+            for (int y = 0; y < b.Height; y += pas) for (int x = 0; x < b.Width; x += pas) if (b.GetPixel(x, y).A < 250) return false;
+            return true;
+        }
+        // Sens de la photo noté par l'appareil : 1 si elle est déjà droite.
+        public static int Sens(Image i) { try { if (!i.PropertyIdList.Contains(0x0112)) return 1; byte[] v = i.GetPropertyItem(0x0112).Value; return v[0] != 0 ? v[0] : v[1]; } catch (Exception) { return 1; } }
+        public static void Redresser(Image i) { int o = Sens(i); RotateFlipType[] t = { 0, 0, RotateFlipType.RotateNoneFlipX, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate180FlipX, RotateFlipType.Rotate90FlipX, RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate270FlipX, RotateFlipType.Rotate270FlipNone }; if (o > 1 && o < 9) i.RotateFlip(t[o]); }
+        public static Image Ouvrir(byte[] d) { return Image.FromStream(new MemoryStream(d), false, false); }
+    }
+
+    public partial class LecteurPdf
+    {
+        Dictionary<int, double[]> taillesImages;
+        void NoterImage(int n, double[] m)
+        {
+            double l = Math.Sqrt(m[0] * m[0] + m[1] * m[1]), h = Math.Sqrt(m[2] * m[2] + m[3] * m[3]); double[] a;
+            if (!taillesImages.TryGetValue(n, out a)) taillesImages[n] = new[] { l, h }; else { a[0] = Math.Max(a[0], l); a[1] = Math.Max(a[1], h); }
+        }
+
+        // ------------------------------------------------------------ La table du fichier, lue comme le ferait Acrobat
+
+        sealed class Place { public int Genre, A, B; }        // 1 : position, génération    2 : dans l'élément A, rang B
+        const string Bizarre = "structure inhabituelle";
+
+        Dictionary<int, Place> Table()
+        {
+            Dictionary<int, Place> t = new Dictionary<int, Place>(); HashSet<int> vus = new HashSet<int>(); Stack<int> suite = new Stack<int>();
+            if (!Vaut(data, 0, "%PDF-")) throw new PasPossible(Bizarre);
+            int d = -1; for (int i = data.Length - 9; i >= Math.Max(0, data.Length - 4096) && d < 0; i--) if (data[i] == 's' && Vaut(data, i, "startxref")) d = i + 9;
+            if (d < 0) throw new PasPossible(Bizarre);
+            suite.Push((int)Nb(new Lex(data, d, data.Length).Lire(false, 0), -1));
+            while (suite.Count > 0)
+            {
+                int p = suite.Pop(); if (!vus.Add(p)) continue; if (p <= 0 || p >= data.Length) throw new PasPossible(Bizarre);
+                Lex l = new Lex(data, p, data.Length); l.Blancs(); Dictionary<string, object> pd;
+                if (Vaut(data, l.P, "xref"))
+                {
+                    l.P += 4;
+                    while (true)
+                    {
+                        object o = l.Lire(false, 0); if (!(o is double)) break; int n = (int)(double)o, k = (int)Nb(l.Lire(false, 0), 0);
+                        for (int i = 0; i < k; i++)
+                        {
+                            object a = l.Lire(false, 0), g = l.Lire(false, 0); Mot m = l.Lire(false, 0) as Mot; if (!(a is double) || !(g is double) || m == null) throw new PasPossible(Bizarre);
+                            if (!t.ContainsKey(n + i)) t[n + i] = new Place { Genre = m.V == "n" ? 1 : 0, A = (int)(double)a, B = (int)(double)g };
+                        }
+                    }
+                    pd = l.Lire(true, 0) as Dictionary<string, object>; if (pd == null) throw new PasPossible(Bizarre);
+                }
+                else
+                {
+                    object n = l.Lire(false, 0); l.Lire(false, 0); Mot m = l.Lire(false, 0) as Mot; if (!(n is double) || m == null || m.V != "obj") throw new PasPossible(Bizarre);
+                    Flux f = LireA(l.P, (int)(double)n) as Flux; if (f == null) throw new PasPossible(Bizarre); pd = f.D; byte[] c = Decoder(f);
+                    List<object> w = Liste(Cle(pd, "W")), ix = Liste(Cle(pd, "Index")) ?? new List<object> { 0.0, Nb(Cle(pd, "Size"), 0) }; if (w == null || w.Count < 3) throw new PasPossible(Bizarre);
+                    int a = (int)Nb(w[0], 0), b = (int)Nb(w[1], 0), e = (int)Nb(w[2], 0), q = 0;
+                    Func<int, int, int> lire = delegate(int o, int nb) { long v = 0; for (int i = 0; i < nb; i++) v = v << 8 | c[o + i]; return v > int.MaxValue ? -1 : (int)v; };
+                    for (int i = 0; i + 1 < ix.Count; i += 2) for (int k = 0; k < (int)Nb(ix[i + 1], 0) && q + a + b + e <= c.Length; k++, q += a + b + e)
+                    { int num = (int)Nb(ix[i], 0) + k; if (!t.ContainsKey(num)) t[num] = new Place { Genre = a == 0 ? 1 : lire(q, a), A = lire(q + a, b), B = lire(q + a + b, e) }; }
+                }
+                foreach (string k in new[] { "Root", "Info", "ID", "Encrypt" }) if (pd.ContainsKey(k) && !pied.ContainsKey(k)) pied[k] = pd[k];
+                if (pd.ContainsKey("Prev")) suite.Push((int)Nb(Cle(pd, "Prev"), -1)); if (pd.ContainsKey("XRefStm")) suite.Push((int)Nb(Cle(pd, "XRefStm"), -1));
+            }
+            return t;
+        }
+
+        void Preparer(Dictionary<int, Place> t)
+        {
+            foreach (KeyValuePair<int, Place> k in t.Where(x => x.Value.Genre == 1).ToList())
+            {
+                if (k.Value.A <= 0 || k.Value.A >= data.Length) { t.Remove(k.Key); continue; }
+                Lex l = new Lex(data, k.Value.A, data.Length); object n = l.Lire(false, 0); l.Lire(false, 0); Mot m = l.Lire(false, 0) as Mot;
+                if (!(n is double) || (int)(double)n != k.Key || m == null || m.V != "obj") throw new PasPossible(Bizarre);
+                places[k.Key] = l.P; generations[k.Key] = k.Value.B;
+            }
+            foreach (IGrouping<int, KeyValuePair<int, Place>> g in t.Where(x => x.Value.Genre == 2).GroupBy(x => x.Value.A).ToList())
+            {
+                suivi.Verifier(); if (!places.ContainsKey(g.Key)) throw new PasPossible(Bizarre); Flux f = LireA(places[g.Key], g.Key) as Flux; if (f == null) throw new PasPossible(Bizarre);
+                byte[] c = Decoder(f); int nb = (int)Nb(Cle(f.D, "N"), 0), premier = (int)Nb(Cle(f.D, "First"), 0); Lex l = new Lex(c, 0, c.Length); Dictionary<int, int> dedans = new Dictionary<int, int>();
+                for (int i = 0; i < nb; i++) { object a = l.Lire(false, 0), b = l.Lire(false, 0); if (!(a is double) || !(b is double)) break; dedans[(int)(double)a] = premier + (int)(double)b; }
+                foreach (KeyValuePair<int, Place> k in g) { int p; if (!dedans.TryGetValue(k.Key, out p)) throw new PasPossible(Bizarre); connus[k.Key] = new Lex(c, p, c.Length).Lire(true, 0); }
+            }
+        }
+
+        static void Renvois(object o, Action<int> vu)
+        {
+            Ref r = o as Ref; if (r != null) { vu(r.N); return; }
+            Flux f = o as Flux; Dictionary<string, object> d = f != null ? f.D : o as Dictionary<string, object>; if (d != null) { foreach (object x in d.Values) Renvois(x, vu); return; }
+            List<object> l = o as List<object>; if (l != null) foreach (object x in l) Renvois(x, vu);
+        }
+
+        // ------------------------------------------------------------ Écriture
+
+        void Serie(StringBuilder s, object o)
+        {
+            Nom n = o as Nom; Ref r = o as Ref; byte[] b = o as byte[]; Mot m = o as Mot; List<object> l = o as List<object>; Dictionary<string, object> d = o as Dictionary<string, object>;
+            if (n != null) { s.Append('/'); foreach (char c in n.V) if (c > 32 && c < 127 && "()<>[]{}/%#".IndexOf(c) < 0) s.Append(c); else s.Append('#').Append(((int)c & 255).ToString("X2")); }
+            else if (r != null) { int g; generations.TryGetValue(r.N, out g); s.Append(r.N).Append(' ').Append(g).Append(" R"); }
+            else if (b != null) { s.Append('<'); foreach (byte x in b) s.Append(x.ToString("X2")); s.Append('>'); }
+            else if (l != null) { s.Append('['); foreach (object x in l) { Serie(s, x); s.Append(' '); } s.Append(']'); }
+            else if (d != null) { s.Append("<<"); foreach (KeyValuePair<string, object> k in d) { Serie(s, new Nom { V = k.Key }); s.Append(' '); Serie(s, k.Value); } s.Append(">>"); }
+            else if (o is double) s.Append(((double)o).ToString("0.######", CultureInfo.InvariantCulture)); else s.Append(m != null ? m.V : "null");
+        }
+        static byte[] Degonfler(byte[] d)
+        {
+            MemoryStream m = new MemoryStream(); m.WriteByte(0x78); m.WriteByte(0x9C);
+            using (DeflateStream z = new DeflateStream(m, CompressionLevel.Optimal, true)) z.Write(d, 0, d.Length);
+            uint a = 1, b = 0; foreach (byte x in d) { a = (a + x) % 65521; b = (b + a) % 65521; }
+            foreach (int v in new[] { 24, 16, 8, 0 }) m.WriteByte((byte)((b << 16 | a) >> v));
+            return m.ToArray();
+        }
+
+        // ------------------------------------------------------------ Images
+
+        sealed class Neuve { public Dictionary<string, object> D; public byte[] C; }
+
+        int Couleurs(Flux f, out bool gris)       // nombre de composantes, 0 si l'on n'y touche pas
+        {
+            gris = false; object o = Cle(f.D, "ColorSpace"); Nom n = o as Nom; List<object> l = o as List<object>; string nom = n != null ? n.V : l != null && l.Count > 0 && Resoudre(l[0]) is Nom ? ((Nom)Resoudre(l[0])).V : "";
+            if (nom == "DeviceRGB" || nom == "CalRGB" || nom == "RGB") return 3; if (nom == "DeviceGray" || nom == "CalGray" || nom == "G") { gris = true; return 1; }
+            if (nom == "ICCBased" && l != null && l.Count > 1) { int c = (int)Nb(Cle(Dico(l[1]), "N"), 0); gris = c == 1; return c == 1 || c == 3 ? c : 0; }
+            return 0;
+        }
+        static int ComposantesJpeg(byte[] d, out int l, out int h)       // -1 si l'on ne sait pas la relire fidèlement
+        {
+            l = h = 0; if (d.Length < 4 || d[0] != 0xFF || d[1] != 0xD8) return -1; bool adobe0 = false;
+            for (int i = 2; i + 9 < d.Length; )
+            {
+                if (d[i] != 0xFF) return -1; int m = d[i + 1]; if (m == 0xFF) { i++; continue; } if (m == 0x01 || m >= 0xD0 && m <= 0xD8) { i += 2; continue; }
+                int t = d[i + 2] << 8 | d[i + 3]; if (m == 0xEE && t >= 14 && Vaut(d, i + 4, "Adobe") && d[i + 15] == 0) adobe0 = true;
+                if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) { h = d[i + 5] << 8 | d[i + 6]; l = d[i + 7] << 8 | d[i + 8]; int c = d[i + 9]; return d[i + 4] != 8 || c == 3 && adobe0 || c != 1 && c != 3 ? -1 : c; }
+                if (m == 0xDA || t < 2) return -1; i += 2 + t;
+            }
+            return -1;
+        }
+        static Bitmap Peindre(byte[] d, int l, int h, int comp)
+        {
+            Bitmap b = new Bitmap(l, h, System.Drawing.Imaging.PixelFormat.Format24bppRgb); System.Drawing.Imaging.BitmapData z = b.LockBits(new Rectangle(0, 0, l, h), System.Drawing.Imaging.ImageLockMode.WriteOnly, b.PixelFormat);
+            byte[] r = new byte[l * 3];
+            for (int y = 0; y < h; y++)
+            {
+                int o = y * l * comp; if (comp == 3) for (int x = 0; x < l * 3; x += 3) { r[x] = d[o + x + 2]; r[x + 1] = d[o + x + 1]; r[x + 2] = d[o + x]; } else for (int x = 0; x < l; x++) r[x * 3] = r[x * 3 + 1] = r[x * 3 + 2] = d[o + x];
+                Marshal.Copy(r, 0, new IntPtr(z.Scan0.ToInt64() + (long)y * z.Stride), r.Length);
+            }
+            b.UnlockBits(z); return b;
+        }
+        static byte[] SansPerte(Bitmap b, bool gris)
+        {
+            int l = b.Width, h = b.Height, n = gris ? 1 : 3; byte[] r = new byte[l * 3], s = new byte[(l * n + 1) * h], avant = new byte[l * n];
+            System.Drawing.Imaging.BitmapData z = b.LockBits(new Rectangle(0, 0, l, h), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            for (int y = 0, o = 0; y < h; y++)
+            {
+                Marshal.Copy(new IntPtr(z.Scan0.ToInt64() + (long)y * z.Stride), r, 0, r.Length); s[o++] = 2;
+                for (int x = 0; x < l; x++) for (int k = 0; k < n; k++) { byte v = r[x * 3 + (gris ? 1 : 2 - k)]; int i = x * n + k; s[o++] = (byte)(v - avant[i]); avant[i] = v; }
+            }
+            b.UnlockBits(z); return Degonfler(s);
+        }
+
+        // Une image plus légère, ou null s'il vaut mieux garder celle du document.
+        Neuve Reduire(Flux f, double[] vue, Niveau niv, bool masque, int lm, int hm)
+        {
+            if (f.Longueur < 12000 || f.D.ContainsKey("Decode") || f.D.ContainsKey("Matte") || Cle(f.D, "ImageMask") is Mot && ((Mot)Cle(f.D, "ImageMask")).V == "true" || Cle(f.D, "Mask") is List<object>) return null;
+            bool gris; int comp = Couleurs(f, out gris); if (comp == 0 || masque && comp != 1 || Nb(Cle(f.D, "BitsPerComponent"), 8) != 8) return null;
+            int l = (int)Nb(Cle(f.D, "Width"), 0), h = (int)Nb(Cle(f.D, "Height"), 0); if (l < 16 || h < 16 || (long)l * h > 150000000) return null;
+            object fo = Cle(f.D, "Filter"); List<object> fl = fo as List<object> ?? new List<object> { fo }; Nom der = fl.Count > 0 ? Resoudre(fl[fl.Count - 1]) as Nom : null; bool jpeg = der != null && (der.V == "DCTDecode" || der.V == "DCT");
+            double k = masque ? Math.Min(1, lm / (double)l) : Math.Min(1, Math.Max(vue[0] / 72 * niv.Points / l, vue[1] / 72 * niv.Points / h)); if (k > 0.8) k = 1;
+            int nl = Math.Max(1, (int)Math.Round(l * k)), nh = Math.Max(1, (int)Math.Round(h * k)); if (masque && k < 1) nh = hm;
+            if (k == 1 && (masque || jpeg && f.Longueur * 8.0 / l / h < niv.Densite)) return null;
+            Image i = null; Bitmap b = null, r = null;
+            try
+            {
+                if (jpeg)
+                {
+                    if (fl.Count > 1 || masque) return null; byte[] d = Dechiffrer(f); int jl, jh; if (ComposantesJpeg(d, out jl, out jh) != comp || jl != l || jh != h || Dico(Cle(f.D, "DecodeParms")) != null) return null;
+                    i = Dessin.Ouvrir(d);
+                }
+                else
+                {
+                    byte[] d = Decoder(f); if (d.Length < (long)l * h * comp) return null; i = b = Peindre(d, l, h, comp);
+                }
+                r = Dessin.Retailler(i, nl, nh, false); bool photo = !masque && (jpeg || Dessin.EstPhoto(b));
+                byte[] c = photo ? Dessin.EnJpeg(r, niv.Qualite) : SansPerte(r, gris); if (c.Length > f.Longueur * 0.9) return null;
+                Dictionary<string, object> n = new Dictionary<string, object>(f.D); foreach (string x in new[] { "Filter", "DecodeParms", "Length", "Metadata", "Name" }) n.Remove(x);
+                n["Width"] = (double)nl; n["Height"] = (double)nh; n["BitsPerComponent"] = 8.0; n["Length"] = (double)c.Length; n["Filter"] = new Nom { V = photo ? "DCTDecode" : "FlateDecode" };
+                if (photo) { if (gris) n["ColorSpace"] = new Nom { V = "DeviceRGB" }; }
+                else n["DecodeParms"] = new Dictionary<string, object> { { "Predictor", 12.0 }, { "Colors", (double)(gris ? 1 : 3) }, { "Columns", (double)nl } };
+                return new Neuve { D = n, C = c };
+            }
+            catch (Arret) { throw; }
+            catch (OutOfMemoryException) { return null; }
+            catch (Exception) { return null; }
+            finally { if (i != null) i.Dispose(); if (r != null) r.Dispose(); }
+        }
+
+        byte[] Reecrire(Niveau niv)
+        {
+            if (Regex.IsMatch(Encoding.GetEncoding(28591).GetString(data), "/ByteRange\\s*\\[")) throw new PasPossible("signé : l'alléger rendrait la signature invalide");
+            Dictionary<int, Place> t = Table(); if (pied.ContainsKey("Encrypt")) throw new PasPossible("protégé"); if (!pied.ContainsKey("Root")) throw new PasPossible(Bizarre);
+            Preparer(t);
+            HashSet<int> utiles = new HashSet<int>(); Stack<int> pile = new Stack<int>(); Action<int> vu = delegate(int n) { if (t.ContainsKey(n) && t[n].Genre > 0 && utiles.Add(n)) pile.Push(n); };
+            Renvois(pied["Root"], vu); if (pied.ContainsKey("Info")) Renvois(pied["Info"], vu);
+            while (pile.Count > 0) { int n = pile.Pop(); if (t[n].Genre == 2) vu(t[n].A); Renvois(Resoudre(new Ref { N = n }), vu); }
+
+            // Taille à laquelle chaque image est montrée
+            taillesImages = new Dictionary<int, double[]>(); List<Dictionary<string, object>> pages = new List<Dictionary<string, object>>(), res = new List<Dictionary<string, object>>();
+            Pages(Cle(Dico(pied["Root"]), "Pages"), null, new HashSet<object>(), pages, res); if (pages.Count == 0) throw new PasPossible(Bizarre);
+            for (int i = 0; i < pages.Count; i++)
+            {
+                suivi.Dire("Lecture des pages...", -1); object c = Cle(pages[i], "Contents"); MemoryStream m = new MemoryStream(); texte = new StringBuilder(); debut = true;
+                foreach (object x in c is List<object> ? (List<object>)c : new List<object> { c }) { Flux f = Resoudre(x) as Flux; if (f == null) continue; byte[] b = Decoder(f); m.Write(b, 0, b.Length); m.WriteByte(10); }
+                try { Executer(m.ToArray(), res[i], new double[] { 1, 0, 0, 1, 0, 0 }, 0); } catch (Arret) { throw; } catch (Exception) { }
+            }
+            Dictionary<int, Neuve> neuves = new Dictionary<int, Neuve>(); int fait = 0;
+            foreach (KeyValuePair<int, double[]> k in taillesImages)
+            {
+                suivi.Verifier(); suivi.Dire("Images : " + ++fait + " sur " + taillesImages.Count, fait * 100 / taillesImages.Count);
+                Flux f = Resoudre(new Ref { N = k.Key }) as Flux; if (f == null) continue; Neuve v = Reduire(f, k.Value, niv, false, 0, 0); if (v != null) neuves[k.Key] = v;
+                object mo; Ref mr = f.D.TryGetValue("SMask", out mo) ? mo as Ref : null; if (mr == null || neuves.ContainsKey(mr.N)) continue;
+                Flux mf = Resoudre(mr) as Flux; double kl = Math.Min(1, Math.Max(k.Value[0] / 72 * niv.Points / Nb(Cle(f.D, "Width"), 1), k.Value[1] / 72 * niv.Points / Nb(Cle(f.D, "Height"), 1)));
+                Neuve w = mf == null ? null : Reduire(mf, null, niv, true, (int)(Nb(Cle(f.D, "Width"), 1) * kl), (int)(Nb(Cle(f.D, "Height"), 1) * kl)); if (w != null) neuves[mr.N] = w;
+            }
+
+            MemoryStream s = new MemoryStream(); Encoding latin = Encoding.GetEncoding(28591); Action<string> ecrire = delegate(string x) { byte[] b = latin.GetBytes(x); s.Write(b, 0, b.Length); };
+            string version = latin.GetString(data, 5, 3); if (string.CompareOrdinal(version, "1.5") < 0) version = "1.5"; ecrire("%PDF-" + version + "\n%\u00E2\u00E3\u00CF\u00D3\n");
+            SortedDictionary<int, int[]> table = new SortedDictionary<int, int[]>(); table[0] = new[] { 0, 0, 65535 };
+            foreach (int n in utiles.Where(x => t[x].Genre == 2)) table[n] = new[] { 2, t[n].A, t[n].B };
+            foreach (int n in utiles.Where(x => t[x].Genre == 1).OrderBy(x => t[x].A))
+            {
+                suivi.Verifier(); table[n] = new[] { 1, (int)s.Position, t[n].B }; ecrire(n + " " + t[n].B + " obj\n"); Neuve v;
+                if (neuves.TryGetValue(n, out v)) { StringBuilder x = new StringBuilder(); Serie(x, v.D); ecrire(x + "\nstream\n"); s.Write(v.C, 0, v.C.Length); ecrire("\nendstream\nendobj\n"); continue; }
+                Lex l = new Lex(data, places[n], data.Length); l.Lire(true, 0); Flux f = Resoudre(new Ref { N = n }) as Flux; int fin = f != null ? f.Debut + f.Longueur : l.P;
+                s.Write(data, places[n], fin - places[n]); ecrire(f != null ? "\nendstream\nendobj\n" : "\nendobj\n");
+            }
+            int moi = Math.Max(table.Keys.Max(), t.Keys.Max()) + 1, place = (int)s.Position; table[moi] = new[] { 1, place, 0 };
+            MemoryStream tm = new MemoryStream(); List<object> index = new List<object>(); int prec = -2;
+            foreach (KeyValuePair<int, int[]> k in table)
+            {
+                if (k.Key == prec + 1) index[index.Count - 1] = (double)index[index.Count - 1] + 1; else { index.Add((double)k.Key); index.Add(1.0); } prec = k.Key;
+                int[] v = k.Value; foreach (int o in new[] { v[0], v[1] >> 24, v[1] >> 16, v[1] >> 8, v[1], v[2] >> 8, v[2] }) tm.WriteByte((byte)o);
+            }
+            byte[] tc = Degonfler(tm.ToArray()); Dictionary<string, object> td = new Dictionary<string, object> { { "Type", new Nom { V = "XRef" } }, { "Size", (double)(moi + 1) }, { "W", new List<object> { 1.0, 4.0, 2.0 } }, { "Index", index }, { "Filter", new Nom { V = "FlateDecode" } }, { "Length", (double)tc.Length } };
+            foreach (string k in new[] { "Root", "Info", "ID" }) if (pied.ContainsKey(k)) td[k] = pied[k];
+            StringBuilder ts = new StringBuilder(); Serie(ts, td); ecrire(moi + " 0 obj\n" + ts + "\nstream\n"); s.Write(tc, 0, tc.Length); ecrire("\nendstream\nendobj\nstartxref\n" + place + "\n%%EOF\n");
+            return s.ToArray();
+        }
+
+        // La copie n'est rendue que si elle contient exactement le même texte, page par page.
+        public static byte[] Alleger(byte[] d, Niveau n, Suivi s)
+        {
+            byte[] r = new LecteurPdf(d, s).Reecrire(n); s.Dire("Vérification de la copie...", -1);
+            if (Lire(d, s) != Lire(r, s)) throw new PasPossible(Bizarre);
+            return r;
+        }
+    }
+
+    public class AAlleger { public Fichier F; public bool Coche = true; public string Sortie, Avis = ""; public long Apres; }
+
+    public static class MoteurAlleger
+    {
+        static readonly HashSet<string> images = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".bmp" }, documents = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".docm", ".dotx", ".pptx", ".pptm", ".ppsx", ".xlsx", ".xlsm", ".odt", ".odp", ".ods" };
+        public static bool Connait(string ext) { return images.Contains(ext) || documents.Contains(ext) || ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase); }
+
+        public static List<AAlleger> Lister(string dossier, Suivi s)
+        {
+            Parcours p = new Parcours(); p.Garder = delegate(Fichier f) { return f.Taille > 300000 && !f.EnLigne && Connait(f.Extension) && !f.Nom.Contains("(allégé)"); };
+            return p.Lire(new[] { dossier }, s).Where(f => !f.Dossier.Split('\\', '/').Contains(Sous)).OrderByDescending(f => f.Taille).Select(f => new AAlleger { F = f }).ToList();
+        }
+        public const string Sous = "Allégés";
+
+        // Un seul fichier : la copie se met à côté. Plusieurs : dans un dossier « Allégés ».
+        public static void Traiter(List<AAlleger> l, Niveau n, string racine, Suivi s)
+        {
+            int fait = 0;
+            foreach (AAlleger a in l)
+            {
+                s.Verifier(); string debut = l.Count > 1 ? (++fait) + " sur " + l.Count + " : " : ""; Suivi t = new Suivi(); t.DoitArreter = s.DoitArreter; string nom = a.F.Nom; int f0 = fait;
+                t.Avancement = delegate(string x, int p) { s.Dire(debut + nom + ". " + x, l.Count > 1 ? (f0 - 1) * 100 / l.Count : p); }; s.Dire(debut + nom, l.Count > 1 ? (fait - 1) * 100 / l.Count : -1);
+                a.Sortie = null; a.Apres = 0;
+                try
+                {
+                    string d = a.F.Dossier;
+                    if (l.Count > 1) { d = Path.Combine(racine, Sous); if (Parcours.EstDans(a.F.Dossier, racine)) d = Path.Combine(d, a.F.Dossier.Substring(racine.TrimEnd('\\', '/').Length + 1)); }
+                    Un(a, n, d, t);
+                }
+                catch (Arret) { throw; }
+                catch (PdfProtege) { a.Avis = "Laissé tel quel : protégé"; }
+                catch (PasPossible e) { a.Avis = "Laissé tel quel : " + e.Message; }
+                catch (UnauthorizedAccessException) { a.Avis = "Windows refuse l'accès à ce dossier"; }
+                catch (OutOfMemoryException) { a.Avis = "Trop gros pour la mémoire du PC"; }
+                catch (IOException e) { a.Avis = "Impossible : " + e.Message; }
+                catch (Exception) { a.Avis = "Laissé tel quel : fichier abîmé ou inconnu"; }
+            }
+        }
+
+        static void Un(AAlleger a, Niveau n, string dossier, Suivi s)
+        {
+            string ext = a.F.Extension; byte[] r;
+            if (!Connait(ext)) throw new PasPossible(ext == ".heic" || ext == ".heif" ? "format photo d'iPhone, pas pris en charge" : "ce type de fichier ne s'allège pas");
+            if (a.F.Taille > 700L << 20) throw new PasPossible("trop gros");
+            byte[] d = File.ReadAllBytes(a.F.Chemin); string sortie = ext;
+            if (ext == ".pdf") r = LecteurPdf.Alleger(d, n, s); else if (documents.Contains(ext)) r = Document(d, n, s); else { r = Photo(d, n); sortie = r != null && Jpeg(r) ? ".jpg" : ".png"; }
+            if (r == null || r.Length > d.Length * 0.93) { a.Avis = "Déjà léger, rien à gagner"; a.Apres = d.Length; return; }
+            Directory.CreateDirectory(dossier); a.Sortie = Contenu.NomLibre(Path.Combine(dossier, Path.GetFileNameWithoutExtension(a.F.Nom) + " (allégé)" + sortie));
+            File.WriteAllBytes(a.Sortie, r); a.Apres = r.Length; a.Avis = "Allégé, " + Math.Min(99, 100 - r.Length * 100L / d.Length) + " % de moins";
+        }
+        static bool Jpeg(byte[] d) { return d.Length > 2 && d[0] == 0xFF && d[1] == 0xD8; }
+
+        static byte[] Photo(byte[] d, Niveau n)
+        {
+            using (Image i = Dessin.Ouvrir(d))
+            {
+                System.Drawing.Imaging.PropertyItem date = null;
+                try { if (i.PropertyIdList.Contains(0x9003)) date = i.GetPropertyItem(0x9003); Dessin.Redresser(i); } catch (Exception) { }
+                return Image1(d, i, n.CotePhoto, n, true, date);
+            }
+        }
+
+        static byte[] Image1(byte[] d, Image i, int cote, Niveau n, bool changer, System.Drawing.Imaging.PropertyItem date)
+        {
+            bool jpeg = Jpeg(d); double k = Math.Min(1, cote / (double)Math.Max(i.Width, i.Height)); if (k > 0.85) k = 1;
+            if (k == 1 && jpeg && d.Length * 8.0 / i.Width / i.Height < n.Densite) return null;
+            Bitmap b = i as Bitmap; bool photo = jpeg || changer && b != null && Dessin.Opaque(b) && Dessin.EstPhoto(b); if (!photo && k == 1 && d.Length > 2 && d[0] == 0x89) return null;
+            using (Bitmap r = Dessin.Retailler(i, Math.Max(1, (int)Math.Round(i.Width * k)), Math.Max(1, (int)Math.Round(i.Height * k)), !photo && b != null && !Dessin.Opaque(b)))
+            {
+                if (photo) { try { if (date != null) r.SetPropertyItem(date); } catch (Exception) { } return Dessin.EnJpeg(r, n.Qualite); }
+                using (MemoryStream m = new MemoryStream()) { r.Save(m, System.Drawing.Imaging.ImageFormat.Png); return m.ToArray(); }
+            }
+        }
+
+        // Word, PowerPoint, Excel et LibreOffice : seules les images sont retouchées, le reste du document est recopié tel quel.
+        static byte[] Document(byte[] d, Niveau n, Suivi s)
+        {
+            MemoryStream m = new MemoryStream(); m.Write(d, 0, d.Length);
+            using (ZipArchive z = new ZipArchive(m, ZipArchiveMode.Update, true))
+            {
+                if (z.Entries.Any(e => e.FullName.StartsWith("_xmlsignatures/") || e.FullName == "META-INF/documentsignatures.xml")) throw new PasPossible("signé : l'alléger rendrait la signature invalide");
+                if (z.GetEntry("[Content_Types].xml") == null && z.GetEntry("META-INF/manifest.xml") == null) throw new PasPossible("fichier inconnu");
+                ZipArchiveEntry types = z.GetEntry("[Content_Types].xml"); string tt = types == null ? "" : Texte(types); Dictionary<string, string> renommes = new Dictionary<string, string>();
+                List<ZipArchiveEntry> l = z.Entries.Where(e => (e.FullName.Contains("/media/") || e.FullName.StartsWith("Pictures/")) && Regex.IsMatch(e.FullName, "\\.(jpe?g|png)$", RegexOptions.IgnoreCase)).ToList(); int fait = 0;
+                foreach (ZipArchiveEntry e in l)
+                {
+                    s.Dire("Images : " + ++fait + " sur " + l.Count, fait * 100 / l.Count); s.Verifier(); if (e.Length < 40000) continue;
+                    byte[] o, r = null; using (Stream f = e.Open()) using (MemoryStream t = new MemoryStream()) { f.CopyTo(t); o = t.ToArray(); }
+                    bool png = e.FullName.EndsWith(".png", StringComparison.OrdinalIgnoreCase), changer = png && types != null && !tt.Contains("\"/" + e.FullName + "\"");
+                    try { using (Image i = Dessin.Ouvrir(o)) { if (Dessin.Sens(i) > 1) continue; r = Image1(o, i, n.Cote, n, changer, null); } } catch (OutOfMemoryException) { } catch (ArgumentException) { }
+                    if (r == null || r.Length > o.Length * 0.9) continue;
+                    string nom = e.FullName; if (png && Jpeg(r)) { nom = nom.Substring(0, nom.Length - 4) + ".jpeg"; for (int k = 2; z.GetEntry(nom) != null; k++) nom = e.FullName.Substring(0, e.FullName.Length - 4) + "_" + k + ".jpeg"; renommes[e.FullName.Substring(e.FullName.LastIndexOf('/') + 1)] = nom.Substring(nom.LastIndexOf('/') + 1); }
+                    e.Delete(); using (Stream f = z.CreateEntry(nom, CompressionLevel.NoCompression).Open()) f.Write(r, 0, r.Length);
+                }
+                if (renommes.Count > 0)
+                {
+                    foreach (ZipArchiveEntry e in z.Entries.Where(e => e.FullName.EndsWith(".rels")).ToList())
+                    { string x = Texte(e), y = Regex.Replace(x, "media/([^\"/]+)\"", delegate(Match q) { string v; return renommes.TryGetValue(q.Groups[1].Value, out v) ? "media/" + v + "\"" : q.Value; }); if (x != y) Remettre(z, e, y); }
+                    if (!Regex.IsMatch(tt, "Extension=\"jpeg\"", RegexOptions.IgnoreCase)) Remettre(z, types, Regex.Replace(tt, "(<Types[^>]*>)", "$1<Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/>"));
+                }
+            }
+            return m.ToArray();
+        }
+        static string Texte(ZipArchiveEntry e) { using (StreamReader r = new StreamReader(e.Open(), Encoding.UTF8)) return r.ReadToEnd(); }
+        static void Remettre(ZipArchive z, ZipArchiveEntry e, string t) { using (Stream f = e.Open()) { byte[] b = new UTF8Encoding(false).GetBytes(t); f.SetLength(0); f.Write(b, 0, b.Length); } }
+    }
+
+    public class PageAlleger : Page
+    {
+        public override string Nom { get { return "Alléger un fichier"; } }
+        public override string Resume { get { return "PDF, photos, Word, PowerPoint"; } }
+        public readonly DataGridView Liste; public readonly ComboBox Force = new ComboBox(); readonly Button lancer; public List<AAlleger> Tous = new List<AAlleger>(); string racine = "";
+
+        public PageAlleger()
+        {
+            Force.DropDownStyle = ComboBoxStyle.DropDownList; Force.Width = Ui.P(260); Force.Margin = new Padding(0, Ui.P(3), Ui.P(10), 0); Force.Items.AddRange(Niveau.Tous); Force.SelectedIndex = 0; Force.SelectedIndexChanged += delegate { foreach (AAlleger a in Tous) { a.Sortie = null; a.Avis = ""; a.Apres = 0; } Afficher(); };
+            haut.Controls.Add(Ui.Ligne(Ui.Principal("Choisir des fichiers...", delegate { string[] f = Ui.ChoisirFichiers(this, "Choisissez les fichiers à alléger", "PDF, photos et documents|*.pdf;*.jpg;*.jpeg;*.png;*.bmp;*.docx;*.docm;*.pptx;*.pptm;*.ppsx;*.xlsx;*.odt;*.odp;*.ods|Tous les fichiers|*.*", true, ""); if (f != null) Recevoir(f); }),
+                Ui.Simple("Tout un dossier...", delegate { string d = Ui.DemanderDossier(this, "Choisissez le dossier", ""); if (d != null) Recevoir(new[] { d }); }), Ui.Texte("Résultat voulu :"), Force));
+            etat.Text = "Vos fichiers ne sont jamais modifiés : le programme fabrique des copies plus légères, sur ce PC.";
+            Liste = Ui.Grille(true, "Alléger", new Colonne("Fichier", 45, 0, false), new Colonne("Avant", 0, 95, true), new Colonne("Après", 0, 95, true), new Colonne("Résultat", 45, 0, false));
+            Liste.CellClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0 && e.ColumnIndex == 0 && !Occupe) { AAlleger a = (AAlleger)Liste.Rows[e.RowIndex].Tag; a.Coche = !a.Coche; Liste.Rows[e.RowIndex].Cells[0].Value = a.Coche; Total(); } };
+            Liste.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0 && e.ColumnIndex > 0) Ui.OuvrirFichier(this, Choisi(), false); };
+            zone.Controls.Add(Liste); Montrer(Liste, false, "Un mail refusé parce que le fichier est trop lourd ? Choisissez-le, ou déposez-le ici.");
+            zone.AllowDrop = true; zone.DragEnter += delegate(object s, DragEventArgs e) { e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; }; zone.DragDrop += delegate(object s, DragEventArgs e) { string[] f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null) Recevoir(f); };
+            boutonsBas.Controls.Add(Ui.Simple("Montrer la copie dans son dossier", delegate { Ui.OuvrirFichier(this, Choisi(), true); }));
+            lancer = Ui.Bouton("Alléger", Ui.Corail, Color.White, delegate { Lancer(); }); boutonsBas.Controls.Add(lancer); Total();
+        }
+        string Choisi() { AAlleger a = Ui.Choisi(Liste) as AAlleger ?? Tous.FirstOrDefault(x => x.Sortie != null); return a == null ? null : a.Sortie ?? a.F.Chemin; }
+
+        public void Recevoir(string[] f)
+        {
+            if (Occupe || f.Length == 0) return;
+            if (f.Length == 1 && Directory.Exists(f[0]))
+            {
+                racine = Parcours.Propre(f[0]); Montrer(Liste, false, "Lecture du dossier...");
+                Travailler("Lecture du dossier...", delegate(Suivi s) { return MoteurAlleger.Lister(racine, s); }, delegate(object o) { Tous = (List<AAlleger>)o; Afficher(); etat.Text = Tous.Count == 0 ? "Aucun fichier de plus de 300 Ko à alléger ici." : "Seuls les fichiers de plus de 300 Ko sont listés. Cliquez sur « Alléger »."; if (Tous.Count == 0) Montrer(Liste, false, "Rien à alléger dans ce dossier."); });
+                return;
+            }
+            Tous = f.Where(File.Exists).Select(x => { FileInfo i = new FileInfo(x); return new AAlleger { F = new Fichier { Chemin = i.FullName, Nom = i.Name, Dossier = i.DirectoryName, Taille = i.Length, Modifie = i.LastWriteTime } }; }).ToList();
+            racine = Tous.Count == 0 ? "" : Tous[0].F.Dossier; Afficher(); etat.Text = "Cliquez sur « Alléger ». Vos fichiers ne sont pas modifiés.";
+        }
+        void Afficher()
+        {
+            Liste.Rows.Clear(); Liste.Rows.AddRange(Tous.Select(a => Ui.Rang(Liste, a, a.Coche, a.F.Nom, Format.Taille(a.F.Taille), a.Apres > 0 ? Format.Taille(a.Apres) : "", a.Avis)).ToArray());
+            foreach (DataGridViewRow l in Liste.Rows) { AAlleger a = (AAlleger)l.Tag; l.Cells[4].Style.ForeColor = a.Sortie != null ? Ui.Lagon : Ui.Gris; l.Cells[1].ToolTipText = a.F.Chemin; }
+            if (Tous.Count > 0) Montrer(Liste, true, ""); Liste.ClearSelection(); Total();
+        }
+        void Total()
+        {
+            List<AAlleger> c = Tous.Where(a => a.Coche).ToList(); long av = c.Sum(a => a.F.Taille), ap = c.Sum(a => a.Apres > 0 ? a.Apres : a.F.Taille);
+            total.Text = c.Count == 0 ? "" : c.Any(a => a.Apres > 0) ? "En tout : " + Format.Taille(av) + " au départ, " + Format.Taille(ap) + " maintenant" : Format.Pluriel(c.Count, "fichier", "fichiers") + ", " + Format.Taille(av); Ui.Activer(lancer, c.Count > 0, Ui.Corail);
+        }
+        public void Lancer()
+        {
+            List<AAlleger> c = Tous.Where(a => a.Coche).ToList(); Niveau n = (Niveau)Force.SelectedItem; if (c.Count == 0) return;
+            Travailler("Allègement...", delegate(Suivi s) { MoteurAlleger.Traiter(c, n, racine, s); return null; }, delegate(object o)
+            {
+                Afficher(); int nb = c.Count(a => a.Sortie != null);
+                etat.Text = nb == 0 ? "Aucune copie fabriquée : voyez la colonne « Résultat »." : nb == 1 && c.Count == 1 ? "La copie est à côté de l'original, avec « (allégé) » dans son nom." : Format.Pluriel(nb, "copie rangée", "copies rangées") + " dans le dossier « " + MoteurAlleger.Sous + " », à côté des originaux.";
+            });
+        }
+        protected override void Interrompu() { Afficher(); }
+    }
+    // ================================================================ Photos presque identiques : rafales, retouches, photos ratées
+
+    public class PhotoVue
+    {
+        public Fichier F; public ulong Hor, Ver; public byte[] Couleurs = new byte[48], Vignette; public double Nettete, Clarte, Contraste; public DateTime Date; public bool DateSure, Garde; public int L, H; public string Defaut;
+        public long Points { get { return (long)L * H; } }
+    }
+    public class Serie { public string Titre; public List<PhotoVue> Photos = new List<PhotoVue>(); public bool Ratees; }
+    public class ResultatRessemblance { public List<Serie> Series = new List<Serie>(); public int Vues, Illisibles, EnLigne, NonPrises; }
+
+    public static class MoteurRessemblance
+    {
+        static readonly HashSet<string> images = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".bmp" }, autres = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".heic", ".heif", ".webp", ".avif" };
+        public const int VL = 176, VH = 132;
+
+        public static ResultatRessemblance Chercher(List<string> dossiers, Suivi s)
+        {
+            ResultatRessemblance r = new ResultatRessemblance(); Parcours p = new Parcours(); int non = 0;
+            p.Garder = delegate(Fichier f) { if (autres.Contains(f.Extension)) { non++; return false; } return images.Contains(f.Extension) && f.Taille > 25000; };
+            List<Fichier> l = p.Lire(dossiers, s); r.EnLigne = l.Count(f => f.EnLigne); l = l.Where(f => !f.EnLigne).ToList(); r.NonPrises = non;
+            List<PhotoVue> v = new List<PhotoVue>(); int fait = 0; object verrou = new object();
+            Parallel.ForEach(l, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(4, Environment.ProcessorCount)) }, delegate(Fichier f)
+            {
+                s.Verifier(); PhotoVue x = null; try { x = Regarder(f); } catch (Exception) { }
+                int k = Interlocked.Increment(ref fait); lock (verrou) if (x != null) v.Add(x); else r.Illisibles++;
+                s.Dire("Photos regardées : " + k.ToString("N0", Format.Fr) + " sur " + l.Count.ToString("N0", Format.Fr), k * 100 / l.Count);
+            });
+            r.Vues = v.Count; s.Dire("Comparaison des photos...", -1); Regrouper(r, v, s); return r;
+        }
+
+        public static PhotoVue Regarder(Fichier f)
+        {
+            byte[] d = File.ReadAllBytes(f.Chemin); PhotoVue v = new PhotoVue { F = f, Date = f.Modifie };
+            try { DateTime? t = MoteurPhotos.DateDansLeFichier(f.Chemin, f.Extension); if (t.HasValue) { v.Date = t.Value; v.DateSure = true; } } catch (Exception) { }
+            using (Image i = Dessin.Ouvrir(d))
+            {
+                Dessin.Redresser(i); v.L = i.Width; v.H = i.Height; if (v.L < 64 || v.H < 64) return null;
+                Bitmap plein = i as Bitmap; if (plein != null) v.Nettete = Nettete(plein);
+                using (Bitmap p = new Bitmap(96, 96, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                {
+                    using (Graphics g = Graphics.FromImage(p)) { g.Clear(Color.White); g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear; g.DrawImage(i, new Rectangle(0, 0, 96, 96), 0, 0, i.Width, i.Height, GraphicsUnit.Pixel); }
+                    Empreinte(v, Octets(p, new Rectangle(0, 0, 96, 96)));
+                }
+                double k = Math.Min(VL / (double)v.L, VH / (double)v.H); using (Bitmap m = new Bitmap(Math.Max(1, (int)(v.L * k)), Math.Max(1, (int)(v.H * k)), System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                { using (Graphics g = Graphics.FromImage(m)) { g.Clear(Color.White); g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear; g.DrawImage(i, new Rectangle(0, 0, m.Width, m.Height), 0, 0, i.Width, i.Height, GraphicsUnit.Pixel); } v.Vignette = Dessin.EnJpeg(m, 80); }
+            }
+            return v;
+        }
+
+        static byte[] Octets(Bitmap b, Rectangle z)
+        {
+            System.Drawing.Imaging.BitmapData x = b.LockBits(z, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format24bppRgb); byte[] r = new byte[z.Width * z.Height * 3];
+            for (int y = 0; y < z.Height; y++) Marshal.Copy(new IntPtr(x.Scan0.ToInt64() + (long)y * x.Stride), r, y * z.Width * 3, z.Width * 3);
+            b.UnlockBits(x); return r;
+        }
+
+        // Mesurée à la taille réelle, à cinq endroits : on garde le plus net, car le fond d'un portrait est souvent flou.
+        static double Nettete(Bitmap b)
+        {
+            int c = Math.Min(320, Math.Min(b.Width, b.Height)); double mieux = 0;
+            foreach (double[] o in new[] { new[] { .5, .5 }, new[] { .25, .35 }, new[] { .75, .35 }, new[] { .3, .7 }, new[] { .7, .7 } })
+            {
+                byte[] d = Octets(b, new Rectangle((int)((b.Width - c) * o[0]), (int)((b.Height - c) * o[1]), c, c)); int[] g = new int[c * c]; for (int i = 0; i < g.Length; i++) g[i] = (d[i * 3] * 114 + d[i * 3 + 1] * 587 + d[i * 3 + 2] * 299) / 1000;
+                double som = 0, car = 0; int n = 0;      // pas de 2 points : le grain de la photo compte moins que les vrais détails
+                for (int y = 2; y < c - 4; y += 2) for (int x = 2; x < c - 4; x += 2) { int k = y * c + x; double v = 4 * M(g, k, c) - M(g, k - 2, c) - M(g, k + 2, c) - M(g, k - 2 * c, c) - M(g, k + 2 * c, c); som += v; car += v * v; n++; }
+                mieux = Math.Max(mieux, car / n - som / n * (som / n));
+            }
+            return Math.Sqrt(mieux);
+        }
+        static double M(int[] g, int k, int c) { return (g[k] + g[k + 1] + g[k + c] + g[k + c + 1]) / 4.0; }
+
+        static void Empreinte(PhotoVue v, byte[] d)
+        {
+            Func<double, double, double, double, double[]> moyenne = delegate(double x0, double y0, double x1, double y1)
+            {
+                double r = 0, g = 0, b = 0; int n = 0; for (int y = (int)(y0 * 96); y < (int)(y1 * 96); y++) for (int x = (int)(x0 * 96); x < (int)(x1 * 96); x++) { int k = (y * 96 + x) * 3; b += d[k]; g += d[k + 1]; r += d[k + 2]; n++; }
+                return new[] { r / n, g / n, b / n, (r * .299 + g * .587 + b * .114) / n };
+            };
+            double[,] h = new double[9, 9];
+            for (int y = 0; y < 8; y++) for (int x = 0; x < 9; x++) h[y, x] = moyenne(x / 9.0, y / 8.0, (x + 1) / 9.0, (y + 1) / 8.0)[3];
+            for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) if (h[y, x] > h[y, x + 1]) v.Hor |= 1UL << (y * 8 + x);
+            for (int y = 0; y < 9; y++) for (int x = 0; x < 8; x++) h[y, x] = moyenne(x / 8.0, y / 9.0, (x + 1) / 8.0, (y + 1) / 9.0)[3];
+            for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) if (h[y, x] > h[y + 1, x]) v.Ver |= 1UL << (y * 8 + x);
+            for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { double[] m = moyenne(x / 4.0, y / 4.0, (x + 1) / 4.0, (y + 1) / 4.0); for (int k = 0; k < 3; k++) v.Couleurs[(y * 4 + x) * 3 + k] = (byte)m[k]; }
+            double som = 0, car = 0; for (int i = 0; i < 96 * 96; i++) { double g = d[i * 3] * .114 + d[i * 3 + 1] * .587 + d[i * 3 + 2] * .299; som += g; car += g * g; } v.Clarte = som / 9216; v.Contraste = Math.Sqrt(Math.Max(0, car / 9216 - v.Clarte * v.Clarte));
+        }
+
+        static int Uns(ulong x) { x -= (x >> 1) & 0x5555555555555555UL; x = (x & 0x3333333333333333UL) + ((x >> 2) & 0x3333333333333333UL); x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FUL; return (int)((x * 0x0101010101010101UL) >> 56); }
+
+        // Deux photos prises à la suite ont le droit d'être un peu plus différentes que deux photos sans lien.
+        public static bool Proches(PhotoVue a, PhotoVue b)
+        {
+            int e = Uns(a.Hor ^ b.Hor) + Uns(a.Ver ^ b.Ver); if (e > 40) return false;
+            double ra = a.L / (double)a.H, rb = b.L / (double)b.H; if (Math.Abs(ra - rb) > 0.12 * ra) return false;
+            bool suite = a.DateSure && b.DateSure && Math.Abs((a.Date - b.Date).TotalSeconds) <= 90; int c = 0; for (int i = 0; i < 48; i++) c += Math.Abs(a.Couleurs[i] - b.Couleurs[i]);
+            if (Math.Min(a.Contraste, b.Contraste) < 6) return e <= 6 && c < 48 * 4;       // images presque unies : il faut être sûr
+            return suite ? e <= 40 && c < 48 * 30 : e <= 16 && c < 48 * 34;
+        }
+
+        static void Regrouper(ResultatRessemblance r, List<PhotoVue> v, Suivi s)
+        {
+            v = v.OrderBy(x => x.Date).ThenBy(x => x.F.Chemin, StringComparer.OrdinalIgnoreCase).ToList(); int n = v.Count;
+            List<int>[] voisins = new List<int>[n];
+            Parallel.For(0, n, delegate(int i) { if ((i & 255) == 0) s.Verifier(); List<int> l = new List<int>(); for (int j = i + 1; j < n; j++) if (Proches(v[i], v[j])) l.Add(j); voisins[i] = l; });
+            // Une photo rejoint une série si elle ressemble à la première, pour que la série ne dérive pas de proche en proche.
+            Dictionary<int, List<int>> series = new Dictionary<int, List<int>>(); bool[] pris = new bool[n];
+            for (int i = 0; i < n; i++) if (!pris[i]) { List<int> l = new List<int> { i }; foreach (int j in voisins[i]) if (!pris[j]) { l.Add(j); pris[j] = true; } if (l.Count > 1) series[i] = l; }
+            foreach (List<int> l in series.Values)
+            {
+                Serie g = new Serie(); g.Photos = l.Select(i => v[i]).ToList(); long max = g.Photos.Max(x => x.Points);
+                PhotoVue m = g.Photos.Where(x => x.Points * 1.3 >= max).OrderByDescending(x => Math.Round(Math.Log(1 + x.Nettete / Math.Max(10, x.Contraste)) * 25)).ThenByDescending(x => x.DateSure).ThenByDescending(x => x.F.Taille).First(); m.Garde = true;
+                DateTime a = g.Photos.Min(x => x.Date), b = g.Photos.Max(x => x.Date); g.Titre = g.Photos.Count + " photos, " + (g.Photos.All(x => x.DateSure) && a.Date == b.Date ? "prises le " + Format.Date(a) + " à " + a.Hour + " h " + a.Minute.ToString("00") : "du " + Format.Date(a) + (a.Date == b.Date ? "" : " au " + Format.Date(b)));
+                r.Series.Add(g);
+            }
+            r.Series = r.Series.OrderByDescending(g => g.Photos.Count).ThenByDescending(g => g.Photos[0].Date).ToList();
+            HashSet<PhotoVue> dedans = new HashSet<PhotoVue>(r.Series.SelectMany(g => g.Photos)); Serie rate = new Serie { Ratees = true };
+            foreach (PhotoVue x in v.Where(x => !dedans.Contains(x)))
+            { x.Defaut = x.Clarte < 14 && x.Contraste < 12 ? "toute noire" : x.Clarte > 246 && x.Contraste < 8 ? "toute blanche" : x.Points > 900000 && x.Nettete < 1.6 ? "floue" : null; if (x.Defaut != null) rate.Photos.Add(x); }
+            if (rate.Photos.Count > 0) { rate.Titre = Format.Pluriel(rate.Photos.Count, "photo", "photos") + " peut-être ratée" + (rate.Photos.Count > 1 ? "s" : "") + " (floue, toute noire ou toute blanche)"; r.Series.Add(rate); }
+        }
+    }
+
+    // Les séries de vignettes. Un clic coche ou décoche, un double-clic ouvre la photo.
+    public class PlancheContact : Control
+    {
+        readonly VScrollBar barre = new VScrollBar(); List<Serie> series = new List<Serie>(); readonly List<int> hauts = new List<int>(); readonly Dictionary<PhotoVue, Image> cache = new Dictionary<PhotoVue, Image>(); int total;
+        public Action Change = delegate { }; public PhotoVue Derniere;
+        static int CL { get { return Ui.P(MoteurRessemblance.VL + 14); } } static int CH { get { return Ui.P(MoteurRessemblance.VH + 44); } } static int TH { get { return Ui.P(34); } }
+        public PlancheContact()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true); BackColor = Color.White; Dock = DockStyle.Fill;
+            barre.Dock = DockStyle.Right; barre.ValueChanged += delegate { Invalidate(); }; Controls.Add(barre);
+        }
+        int Colonnes { get { return Math.Max(1, (ClientSize.Width - barre.Width - Ui.P(8)) / CL); } }
+        public void Charger(List<Serie> s) { series = s; foreach (Image i in cache.Values) i.Dispose(); cache.Clear(); Mesurer(); barre.Value = 0; Invalidate(); }
+        void Mesurer()
+        {
+            hauts.Clear(); int y = 0; foreach (Serie g in series) { hauts.Add(y); y += TH + (g.Photos.Count + Colonnes - 1) / Colonnes * CH + Ui.P(10); } total = y;
+            int v = Math.Max(1, ClientSize.Height); barre.Enabled = total > v; int max = Math.Max(0, total - v); if (barre.Value > max) barre.Value = max; barre.LargeChange = Math.Max(1, v); barre.SmallChange = Ui.P(60); barre.Maximum = Math.Max(0, Math.Max(max + barre.LargeChange - 1, 0));
+        }
+        protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); if (barre != null) Mesurer(); }
+        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if (barre.Enabled) barre.Value = Math.Max(0, Math.Min(Math.Max(0, total - ClientSize.Height), barre.Value - Math.Sign(e.Delta) * Ui.P(110))); }
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Focus(); }
+        public Rectangle Case(int s, int k) { int c = Colonnes; return new Rectangle(Ui.P(4) + k % c * CL, hauts[s] - barre.Value + TH + k / c * CH, CL, CH); }
+        PhotoVue Sous(Point p, out Serie g)
+        {
+            g = null; for (int s = 0; s < series.Count; s++) { if (hauts[s] - barre.Value > p.Y) break; for (int k = 0; k < series[s].Photos.Count; k++) if (Case(s, k).Contains(p)) { g = series[s]; return series[s].Photos[k]; } }
+            return null;
+        }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e); Serie g; PhotoVue x = Sous(e.Location, out g); if (x == null) return; Derniere = x;
+            if (e.Button == MouseButtons.Left) Basculer(g, x);
+        }
+        public void Basculer(Serie g, PhotoVue x)
+        {
+            if (!x.F.Coche && !g.Ratees && g.Photos.All(y => y == x || y.F.Coche)) { Ui.Dire(this, "Toutes les autres photos de cette série sont déjà à jeter. Pour jeter aussi celle-ci, décochez d'abord celle que vous voulez garder."); return; }
+            x.F.Coche = !x.F.Coche; Invalidate(); Change();
+        }
+        protected override void OnMouseDoubleClick(MouseEventArgs e) { base.OnMouseDoubleClick(e); Serie g; PhotoVue x = Sous(e.Location, out g); if (x != null) { x.F.Coche = !x.F.Coche; Invalidate(); Change(); Ui.OuvrirFichier(this, x.F.Chemin, false); } }
+        Image Vignette(PhotoVue x)
+        {
+            Image i; if (cache.TryGetValue(x, out i)) return i; if (cache.Count > 300) { foreach (Image k in cache.Values) k.Dispose(); cache.Clear(); }
+            try { i = Dessin.Ouvrir(x.Vignette); } catch (Exception) { i = new Bitmap(8, 8); } return cache[x] = i;
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics; g.Clear(Color.White); TextFormatFlags t = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
+            using (Font gras = new Font("Segoe UI", 10f, FontStyle.Bold)) using (Font petit = new Font("Segoe UI", 8.5f)) using (Font pg = new Font("Segoe UI", 8.5f, FontStyle.Bold)) using (SolidBrush clair = new SolidBrush(Ui.LagonClair)) using (SolidBrush voile = new SolidBrush(Color.FromArgb(120, 255, 255, 255)))
+            for (int s = 0; s < series.Count; s++)
+            {
+                int y = hauts[s] - barre.Value; if (y > ClientSize.Height) break; if (y + TH + (series[s].Photos.Count + Colonnes - 1) / Colonnes * CH < 0) continue;
+                Rectangle r = new Rectangle(0, y, ClientSize.Width - barre.Width, TH - Ui.P(4)); g.FillRectangle(clair, r); TextRenderer.DrawText(g, series[s].Titre, gras, new Rectangle(Ui.P(10), r.Top, r.Width - Ui.P(20), r.Height), Ui.Encre, t);
+                for (int k = 0; k < series[s].Photos.Count; k++)
+                {
+                    Rectangle c = Case(s, k); if (c.Bottom < 0 || c.Top > ClientSize.Height) continue; PhotoVue x = series[s].Photos[k]; Image i = Vignette(x); double z = Math.Min((c.Width - Ui.P(14)) / (double)i.Width, (c.Height - Ui.P(44)) / (double)i.Height);
+                    int l = (int)(i.Width * z), h = (int)(i.Height * z); Rectangle d = new Rectangle(c.X + (c.Width - l) / 2, c.Y + Ui.P(4) + (c.Height - Ui.P(44) - h) / 2, l, h); g.DrawImage(i, d);
+                    Color bord = x.F.Coche ? Ui.Corail : x.Garde ? Ui.Lagon : Color.FromArgb(205, 210, 210); if (x.F.Coche) g.FillRectangle(voile, d); using (Pen p = new Pen(bord, Ui.P(x.F.Coche || x.Garde ? 3 : 1))) g.DrawRectangle(p, d);
+                    string m = x.F.Coche ? "À JETER" : x.Garde ? "LA PLUS NETTE" : x.Defaut != null ? x.Defaut : ""; if (m.Length > 0) { Size q = TextRenderer.MeasureText(m, pg); Rectangle f = new Rectangle(d.X, d.Y, q.Width + Ui.P(6), q.Height + Ui.P(4)); using (SolidBrush b = new SolidBrush(x.F.Coche ? Ui.Corail : x.Garde ? Ui.Lagon : Ui.Gris)) g.FillRectangle(b, f); TextRenderer.DrawText(g, m, pg, f, Color.White, TextFormatFlags.HorizontalCenter | t); }
+                    TextRenderer.DrawText(g, x.F.Nom, petit, new Rectangle(c.X + Ui.P(4), c.Bottom - Ui.P(39), c.Width - Ui.P(8), Ui.P(18)), Ui.Encre, TextFormatFlags.HorizontalCenter | t); TextRenderer.DrawText(g, x.L + " x " + x.H + ", " + Format.Taille(x.F.Taille), petit, new Rectangle(c.X + Ui.P(4), c.Bottom - Ui.P(22), c.Width - Ui.P(8), Ui.P(18)), Ui.Gris, TextFormatFlags.HorizontalCenter | t);
+                }
+            }
+        }
+        protected override void Dispose(bool b) { if (b) { foreach (Image i in cache.Values) i.Dispose(); cache.Clear(); } base.Dispose(b); }
+    }
+
+    public class PageRessemblance : Page
+    {
+        public override string Nom { get { return "Photos presque identiques"; } }
+        public override string Resume { get { return "Rafales, photos ratées"; } }
+        readonly ChoixLieu lieu; public readonly PlancheContact Planche = new PlancheContact(); readonly Button jeter, meilleures, decocher; public ResultatRessemblance Resultat;
+
+        public PageRessemblance()
+        {
+            List<Lieu> l = Lieux.Personnels(); lieu = new ChoixLieu("ressemblance.lieu", l, Math.Max(0, l.FindIndex(x => x.Nom == "Images"))); haut.Controls.Add(Ui.Ligne(Ui.Texte("Où chercher :"), lieu, Ui.Principal("Chercher", delegate { Lancer(); })));
+            meilleures = Ui.Bouton("Tout cocher sauf la plus nette", Ui.LagonClair, Ui.Encre, delegate { CocherSauf(); }); decocher = Ui.Simple("Tout décocher", delegate { foreach (PhotoVue x in Tous()) x.F.Coche = false; Planche.Invalidate(); Total(); });
+            etat.Text = "Un clic sur une photo la marque « À jeter », un double-clic l'ouvre. Rien n'est supprimé sans votre accord."; zone.Controls.Add(Planche); Montrer(Planche, false, "Choisissez où chercher, puis cliquez sur « Chercher ».\n\nComptez environ une minute pour 1 000 photos."); Planche.Change = Total;
+            boutonsBas.Controls.Add(meilleures); boutonsBas.Controls.Add(decocher); boutonsBas.Controls.Add(Ui.Simple("Ouvrir la Corbeille", delegate { Ui.Ouvrir(this, "explorer.exe", "shell:RecycleBinFolder"); })); jeter = Ui.Bouton("Envoyer à la Corbeille", Ui.Corail, Color.White, delegate { Jeter(); }); boutonsBas.Controls.Add(jeter); Total();
+        }
+        IEnumerable<PhotoVue> Tous() { return Resultat == null ? new PhotoVue[0] : Resultat.Series.SelectMany(g => g.Photos); }
+        void Total() { List<PhotoVue> c = Tous().Where(x => x.F.Coche).ToList(); total.Text = c.Count == 0 ? "" : Format.Pluriel(c.Count, "photo à jeter", "photos à jeter") + ", " + Format.Taille(c.Sum(x => x.F.Taille)); Ui.Activer(jeter, c.Count > 0, Ui.Corail); bool a = Resultat != null && Resultat.Series.Count > 0; meilleures.Enabled = decocher.Enabled = a; }
+        protected override void Interrompu() { Montrer(Planche, false, "Recherche arrêtée. Rien n'a été touché."); }
+        public void Lancer(string dossier) { lieu.Ajouter(dossier); Lancer(); }
+        public void Lancer()
+        {
+            Lieu l = lieu.Lieu; if (Occupe || l == null) return; if (l.Dossiers.Any(Lieux.EstGoogleDrive)) { Ui.Dire(this, "Ce disque est Google Drive : tout devrait être téléchargé. Choisissez un dossier de l'ordinateur."); return; }
+            Resultat = null; Total(); Montrer(Planche, false, "Recherche en cours...");
+            Travailler("Lecture des dossiers...", delegate(Suivi s) { return MoteurRessemblance.Chercher(l.Dossiers, s); }, delegate(object o)
+            {
+                Resultat = (ResultatRessemblance)o; Planche.Charger(Resultat.Series); int n = Resultat.Series.Count(g => !g.Ratees); Montrer(Planche, Resultat.Series.Count > 0, "Aucune photo presque identique ici."); Total();
+                etat.Text = Format.Pluriel(Resultat.Vues, "photo regardée", "photos regardées") + ", " + Format.Pluriel(n, "série", "séries") + ". Un clic marque « À jeter », un double-clic ouvre." + (Resultat.NonPrises > 0 ? " " + Format.Pluriel(Resultat.NonPrises, "photo", "photos") + " d'iPhone ou du web non prise" + (Resultat.NonPrises > 1 ? "s" : "") + " en charge." : "") + (Resultat.EnLigne > 0 ? " " + Resultat.EnLigne + " seulement en ligne." : "");
+            });
+        }
+        public void CocherSauf() { if (Resultat == null) return; foreach (Serie g in Resultat.Series.Where(g => !g.Ratees)) foreach (PhotoVue x in g.Photos) x.F.Coche = !x.Garde; Planche.Invalidate(); Total(); }
+        public void Jeter()
+        {
+            List<Fichier> c = Tous().Where(x => x.F.Coche).Select(x => x.F).ToList(); int nuage = c.Count(f => Lieux.DansOneDrive(f.Chemin));
+            if (c.Count == 0 || Occupe || !Ui.Demander(this, "Envoyer " + Format.Pluriel(c.Count, "photo", "photos") + " à la Corbeille ?\n\nVous pourrez encore les récupérer dans la Corbeille." + (nuage > 0 ? "\n\nAttention : " + Format.Pluriel(nuage, "photo est rangée", "photos sont rangées") + " dans OneDrive et disparaîtr" + (nuage > 1 ? "ont" : "a") + " aussi de vos autres appareils." : ""))) return;
+            Bilan b; try { b = Corbeille.Envoyer(FindForm() == null ? IntPtr.Zero : FindForm().Handle, c); } catch (Exception e) { Ui.Dire(this, "L'envoi à la Corbeille a échoué : " + e.Message); return; }
+            HashSet<Fichier> partis = new HashSet<Fichier>(b.Partis); foreach (Serie g in Resultat.Series) { g.Photos.RemoveAll(x => partis.Contains(x.F)); if (!g.Ratees && g.Photos.Count > 0 && !g.Photos.Any(x => x.Garde)) g.Photos[0].Garde = true; }
+            Resultat.Series.RemoveAll(g => g.Photos.Count < (g.Ratees ? 1 : 2)); foreach (PhotoVue x in Tous()) x.F.Coche = false; Planche.Charger(Resultat.Series); Montrer(Planche, Resultat.Series.Count > 0, "Il ne reste plus de photos presque identiques."); Total();
+            etat.Text = Format.Pluriel(b.Partis.Count, "photo envoyée", "photos envoyées") + " à la Corbeille (" + Format.Taille(b.Octets) + ")."; if (b.Laisses.Count > 0) Ui.Dire(this, Format.Pluriel(b.Laisses.Count, "photo est restée", "photos sont restées") + " en place :\n\n" + string.Join("\n", b.Laisses.Take(12).ToArray()));
+        }
+    }
+
+    // ================================================================ Dépannage : d'abord un examen, puis une réparation, toujours avec votre accord
+
+    public class Refus : Exception { }
+
+    // Tout ce qui touche à Windows passe par ici, pour pouvoir être imité pendant les essais.
+    public static class Machine
+    {
+        public static Func<string, List<Dictionary<string, object>>> Lire = delegate(string requete)
+        {
+            List<Dictionary<string, object>> r = new List<Dictionary<string, object>>();
+            using (System.Management.ManagementObjectSearcher s = new System.Management.ManagementObjectSearcher(@"root\cimv2", requete)) foreach (System.Management.ManagementBaseObject o in s.Get())
+            { Dictionary<string, object> d = new Dictionary<string, object>(); foreach (System.Management.PropertyData p in o.Properties) d[p.Name] = p.Value; r.Add(d); }
+            return r;
+        };
+        // Une commande de Windows, sans fenêtre noire. Avec les droits d'administrateur, Windows demande lui-même l'autorisation.
+        public static Func<string, bool, int, int> Executer = delegate(string commande, bool admin, int attente)
+        {
+            ProcessStartInfo i = new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe", "/d /s /c \"" + commande + "\"") { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = Environment.SystemDirectory }; if (admin) i.Verb = "runas";
+            try { using (Process p = Process.Start(i)) { if (!p.WaitForExit(attente)) throw new IOException("Windows met trop de temps à répondre. Redémarrez le PC."); return p.ExitCode; } }
+            catch (Win32Exception e) { if (e.NativeErrorCode == 1223) throw new Refus(); throw; }
+        };
+        public static Func<string, int, long> Ping = delegate(string adresse, int delai)
+        { try { using (System.Net.NetworkInformation.Ping p = new System.Net.NetworkInformation.Ping()) { System.Net.NetworkInformation.PingReply r = p.Send(adresse, delai); return r.Status == System.Net.NetworkInformation.IPStatus.Success ? r.RoundtripTime : -1; } } catch (Exception) { return -1; } };
+        public static Func<string, bool> Nom = delegate(string n) { try { IAsyncResult a = System.Net.Dns.BeginGetHostAddresses(n, null, null); return a.AsyncWaitHandle.WaitOne(6000) && System.Net.Dns.EndGetHostAddresses(a).Length > 0; } catch (Exception) { return false; } };
+        public static Func<string, string> Page = delegate(string u)
+        {
+            try { System.Net.HttpWebRequest q = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(u); q.Timeout = q.ReadWriteTimeout = 7000; q.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.BypassCache); using (System.Net.WebResponse r = q.GetResponse()) using (StreamReader l = new StreamReader(r.GetResponseStream())) { char[] b = new char[400]; int n = l.ReadBlock(b, 0, 400); return new string(b, 0, n); } }
+            catch (Exception) { return null; }
+        };
+        public static Func<List<Carte>> Cartes = delegate
+        {
+            List<Carte> l = new List<Carte>();
+            foreach (System.Net.NetworkInformation.NetworkInterface n in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                bool sansFil = n.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211; if (!sansFil && n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Ethernet && n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.GigabitEthernet) continue;
+                if (Regex.IsMatch(n.Description + " " + n.Name, "virtual|hyper-v|vethernet|vpn|tap-|tunnel|bluetooth|loopback|npcap|wi-fi direct", RegexOptions.IgnoreCase)) continue;
+                Carte c = new Carte { Nom = n.Name, SansFil = sansFil, Active = n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up };
+                try { System.Net.NetworkInformation.IPInterfaceProperties p = n.GetIPProperties(); foreach (System.Net.NetworkInformation.UnicastIPAddressInformation u in p.UnicastAddresses) if (u.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) c.Adresse = u.Address.ToString(); foreach (System.Net.NetworkInformation.GatewayIPAddressInformation g in p.GatewayAddresses) if (g.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && g.Address.ToString() != "0.0.0.0") c.Box = g.Address.ToString(); } catch (Exception) { }
+                l.Add(c);
+            }
+            return l;
+        };
+        public static Func<List<Logiciel>> Logiciels = delegate
+        {
+            List<Logiciel> l = new List<Logiciel>(); int moi = Process.GetCurrentProcess().Id;
+            foreach (Process p in Process.GetProcesses()) using (p) try
+            { if (p.Id == moi || p.MainWindowHandle == IntPtr.Zero || p.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase)) continue; string t = p.MainWindowTitle; l.Add(new Logiciel { Id = p.Id, Nom = p.ProcessName, Titre = string.IsNullOrEmpty(t) ? p.ProcessName : t, Bloque = !p.Responding, Memoire = p.WorkingSet64 }); }
+            catch (Exception) { }
+            return l;
+        };
+        public static Action<int> Fermer = delegate(int id) { using (Process p = Process.GetProcessById(id)) { p.Kill(); p.WaitForExit(5000); } };
+        public static Action RelancerBarre = delegate
+        {
+            int session = Process.GetCurrentProcess().SessionId; foreach (Process p in Process.GetProcessesByName("explorer")) using (p) if (p.SessionId == session) { p.Kill(); p.WaitForExit(5000); }
+            for (int i = 0; i < 15; i++) { Thread.Sleep(200); if (Process.GetProcessesByName("explorer").Any(p => p.SessionId == session)) return; }
+            Process.Start(Path.Combine(Environment.GetEnvironmentVariable("SystemRoot") ?? "C:\\Windows", "explorer.exe"));
+        };
+        public static Func<int[]> Volume = delegate { return Son.Lire(); };             // volume de 0 à 100, coupé ou non
+        public static Action RemettreSon = delegate { Son.Remettre(); };
+        public static Action<string> EnLigne = delegate(string imprimante)
+        {
+            using (System.Management.ManagementObjectSearcher s = new System.Management.ManagementObjectSearcher("SELECT * FROM Win32_Printer")) foreach (System.Management.ManagementObject o in s.Get()) if (Convert.ToString(o["Name"]) == imprimante) { o["WorkOffline"] = false; o.Put(); }
+        };
+    }
+    public class Carte { public string Nom, Adresse, Box; public bool SansFil, Active; }
+    public class Logiciel { public int Id; public string Nom, Titre; public bool Bloque; public long Memoire; }
+
+    // Réglage du volume général de Windows.
+    static class Son
+    {
+        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class Enumerateur { }
+        [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IEnumerateur { [PreserveSig] int Rien(); [PreserveSig] int ParDefaut(int sens, int role, out IAppareil a); }
+        [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IAppareil { [PreserveSig] int Activer(ref Guid id, int contexte, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+        [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IVolume
+        {
+            [PreserveSig] int A1(); [PreserveSig] int A2(); [PreserveSig] int A3(); [PreserveSig] int A4(); [PreserveSig] int Regler(float v, ref Guid g); [PreserveSig] int A6(); [PreserveSig] int Lire(out float v);
+            [PreserveSig] int A8(); [PreserveSig] int A9(); [PreserveSig] int A10(); [PreserveSig] int A11(); [PreserveSig] int Couper([MarshalAs(UnmanagedType.Bool)] bool c, ref Guid g); [PreserveSig] int Coupe([MarshalAs(UnmanagedType.Bool)] out bool c);
+        }
+        static IVolume Prendre()
+        {
+            IAppareil a; if (((IEnumerateur)new Enumerateur()).ParDefaut(0, 1, out a) != 0 || a == null) return null;
+            Guid id = typeof(IVolume).GUID; object o; return a.Activer(ref id, 23, IntPtr.Zero, out o) == 0 ? o as IVolume : null;
+        }
+        public static int[] Lire() { IVolume v = Prendre(); if (v == null) return null; float f; bool c; v.Lire(out f); v.Coupe(out c); return new[] { (int)Math.Round(f * 100), c ? 1 : 0 }; }
+        public static void Remettre() { IVolume v = Prendre(); if (v == null) throw new IOException("Windows ne trouve aucune sortie de son."); Guid g = Guid.Empty; v.Couper(false, ref g); float f; v.Lire(out f); if (f < 0.3f) v.Regler(0.5f, ref g); }
+    }
+
+    public class Examen { public string Verdict = ""; public List<LigneBilan> Lignes = new List<LigneBilan>(); public void Note(string quoi, string valeur, int niveau, string avis) { Lignes.Add(new LigneBilan { Quoi = quoi, Valeur = valeur, Avis = avis, Niveau = niveau }); } public string Cible; public List<Logiciel> Logiciels; }
+    public class Remede { public string Nom, Accord, Apres; public Action<Examen, LigneBilan> Faire; public Func<Examen, bool> Utile = delegate { return true; }; public bool Fort, Direct; }
+    public class Panne { public string Nom, Aide; public Func<Suivi, Examen> Examiner; public Remede[] Remedes; }
+
+    public static class Pannes
+    {
+        static string S(Dictionary<string, object> d, string k) { object v; return d.TryGetValue(k, out v) && v != null ? Convert.ToString(v) : ""; }
+        static bool B(Dictionary<string, object> d, string k) { object v; return d.TryGetValue(k, out v) && v is bool && (bool)v; }
+        static int N(Dictionary<string, object> d, string k) { object v; int n; return d.TryGetValue(k, out v) && v != null && int.TryParse(Convert.ToString(v), out n) ? n : 0; }
+        static Dictionary<string, object> Service(string n) { return Machine.Lire("SELECT Name, State, StartMode FROM Win32_Service WHERE Name='" + n + "'").FirstOrDefault(); }
+        static void Fait(int code) { if (code != 0 && code != 2) throw new IOException("Windows a répondu par l'erreur " + code + "."); }
+
+        // ------------------------------------------------------------ Imprimante
+        static readonly Regex fausses = new Regex("PDF|OneNote|XPS|^Fax|AnyDesk|Send to|Envoyer", RegexOptions.IgnoreCase);
+        public static Examen Imprimante(Suivi s)
+        {
+            Examen e = new Examen(); s.Dire("Service d'impression...", -1); Dictionary<string, object> sp = Service("Spooler"); bool marche = sp != null && S(sp, "State") == "Running";
+            e.Note("Service d'impression de Windows", marche ? "en marche" : "arrêté", marche ? 1 : 3, marche ? "Bien" : "À débloquer");
+            List<Dictionary<string, object>> l = marche ? Machine.Lire("SELECT Name, Default, WorkOffline, PrinterStatus, DetectedErrorState FROM Win32_Printer").Where(x => !fausses.IsMatch(S(x, "Name"))).ToList() : new List<Dictionary<string, object>>();
+            List<Dictionary<string, object>> t = marche ? Machine.Lire("SELECT Name, JobStatus, Document FROM Win32_PrintJob") : new List<Dictionary<string, object>>(); bool horsLigne = false, erreur = false;
+            foreach (Dictionary<string, object> p in l.OrderByDescending(x => B(x, "Default")))
+            {
+                string n = S(p, "Name"); int d = N(p, "DetectedErrorState"), attente = t.Count(j => S(j, "Name").StartsWith(n + ",", StringComparison.OrdinalIgnoreCase)); bool off = B(p, "WorkOffline") || N(p, "PrinterStatus") == 7 || d == 9;
+                string etat = off ? "hors ligne" : d == 4 ? "plus de papier" : d == 6 ? "plus d'encre" : d == 7 ? "porte ouverte" : d == 8 ? "bourrage papier" : d == 10 ? "demande un entretien" : d == 11 ? "bac de sortie plein" : d == 3 || d == 5 ? "bientôt vide" : "prête"; bool grave = off || d >= 4 && d != 5;
+                if (off && e.Cible == null) e.Cible = n; horsLigne |= off; erreur |= grave && !off;
+                e.Note(n + (B(p, "Default") ? " (celle par défaut)" : ""), etat + (attente > 0 ? ", " + Format.Pluriel(attente, "impression en attente", "impressions en attente") : ""), grave ? 3 : attente > 0 ? 2 : 1, off ? "Vérifiez qu'elle est allumée et reliée" : grave ? "À régler sur l'imprimante" : attente > 0 ? "Peut-être bloquée" : "Bien");
+            }
+            e.Verdict = !marche ? "Le service d'impression est arrêté. Cliquez sur « Débloquer l'imprimante »." : l.Count == 0 ? "Windows ne connaît aucune imprimante. Allumez-la, puis ajoutez-la dans les réglages de Windows." : erreur ? "L'imprimante elle-même signale un problème : regardez son écran." : horsLigne ? "Une imprimante est hors ligne. Allumez-la, vérifiez le câble ou le Wi-Fi, puis cliquez sur « La remettre en ligne »." : t.Count > 0 ? "Des impressions sont en attente. Si rien ne sort, cliquez sur « Débloquer l'imprimante »." : "Rien d'anormal vu d'ici. Si rien ne sort, cliquez quand même sur « Débloquer l'imprimante ».";
+            return e;
+        }
+        static void Debloquer(Examen e, LigneBilan x)
+        {
+            Dictionary<string, object> sp = Service("Spooler"); string depart = sp != null && S(sp, "StartMode") == "Disabled" ? "sc config spooler start= auto & " : "";
+            Fait(Machine.Executer(depart + "net stop spooler /y & del /f /q \"%SystemRoot%\\System32\\spool\\PRINTERS\\*.*\" & net start spooler", true, 90000));
+        }
+
+        // ------------------------------------------------------------ Internet
+        public static Examen Internet(Suivi s)
+        {
+            Examen e = new Examen(); s.Dire("Cartes réseau...", 10); List<Carte> l = Machine.Cartes(); Carte c = l.Where(x => x.Active).OrderByDescending(x => x.Box != null).FirstOrDefault();
+            if (l.Count == 0) { e.Note("Carte réseau", "aucune", 3, "Désactivée ou en panne"); e.Verdict = "Windows ne voit aucune carte réseau. Redémarrez le PC. Si rien ne change, il faut la faire vérifier."; return e; }
+            if (c == null) { foreach (Carte x in l) e.Note(x.SansFil ? "Wi-Fi" : "Câble réseau", "pas relié", 3, x.SansFil ? "Coupé, ou aucun réseau choisi" : "Débranché"); e.Verdict = l.Any(x => x.SansFil) ? "Le PC n'est relié à aucun réseau. Vérifiez le mode avion, puis choisissez votre Wi-Fi près de l'horloge." : "Le câble est débranché, ou la box est éteinte."; return e; }
+            e.Cible = c.Nom; e.Note("Liaison", c.SansFil ? "Wi-Fi" : "câble", 1, "Bien"); bool adresse = c.Adresse != null && !c.Adresse.StartsWith("169.254."), box = false;
+            e.Note("Adresse donnée par la box", adresse ? c.Adresse : "aucune", adresse ? 1 : 3, adresse ? "Bien" : "La box ne répond pas au PC");
+            if (c.Box != null) { s.Dire("La box répond-elle ?", 30); long t = Machine.Ping(c.Box, 1500); box = t >= 0; e.Note("Réponse de la box", box ? "oui, en " + t + " ms" : "non", box ? 1 : 2, box ? "Bien" : "Certaines box ne répondent jamais"); }
+            s.Dire("Internet répond-il ?", 50); long loin = Math.Max(Machine.Ping("1.1.1.1", 2500), Machine.Ping("8.8.8.8", 2500)); e.Note("Internet, au-delà de la box", loin >= 0 ? "oui, en " + loin + " ms" : "non", loin >= 0 ? (loin > 400 ? 2 : 1) : 2, loin > 400 ? "Très lent" : loin >= 0 ? "Bien" : "Pas de réponse");
+            s.Dire("Les noms des sites sont-ils trouvés ?", 70); bool nom = Machine.Nom("www.msftconnecttest.com"); e.Note("Recherche du nom des sites", nom ? "fonctionne" : "en panne", nom ? 1 : 3, nom ? "Bien" : "À réparer");
+            s.Dire("Un site s'ouvre-t-il ?", 85); string p = Machine.Page("http://www.msftconnecttest.com/connecttest.txt"); bool site = p != null && p.StartsWith("Microsoft Connect Test"); e.Note("Ouverture d'un site", site ? "fonctionne" : p != null ? "une autre page répond" : "en panne", site ? 1 : 3, site ? "Bien" : p != null ? "Connexion à valider" : "À réparer");
+            e.Verdict = site ? (loin > 400 ? "Internet marche, mais il est très lent en ce moment." : "Internet marche. Si un seul site ne s'ouvre pas, c'est lui qui est en panne.") : p != null ? "Ce réseau demande une identification (hôtel, établissement). Ouvrez votre navigateur : une page de connexion doit s'afficher." : !adresse ? "La box ne donne pas d'adresse au PC. Cliquez sur « Réparer la connexion ». Si rien ne change, éteignez la box 30 secondes." : loin >= 0 && !nom ? "Internet arrive, mais Windows ne trouve plus le nom des sites. Cliquez sur « Réparer la connexion »." : box ? "La box répond, mais internet n'arrive pas jusqu'à elle. Éteignez la box 30 secondes, rallumez-la et attendez deux minutes. Sinon, la panne vient de votre opérateur." : "Cliquez sur « Réparer la connexion ». Si rien ne change, éteignez la box 30 secondes et rallumez-la.";
+            return e;
+        }
+        public static string CommandeReseau(string carte)
+        {
+            string bascule = string.IsNullOrEmpty(carte) || carte.IndexOfAny("\"&|<>^%".ToCharArray()) >= 0 ? "" : "netsh interface set interface name=\"" + carte + "\" admin=disabled & ping -n 4 127.0.0.1 >nul & netsh interface set interface name=\"" + carte + "\" admin=enabled & ping -n 9 127.0.0.1 >nul & ";
+            return bascule + "ipconfig /renew & ipconfig /flushdns";
+        }
+
+        // ------------------------------------------------------------ Son
+        public static Examen LeSon(Suivi s)
+        {
+            Examen e = new Examen(); bool services = true; s.Dire("Services du son...", -1);
+            foreach (string n in new[] { "Audiosrv", "AudioEndpointBuilder" }) { Dictionary<string, object> d = Service(n); services &= d != null && S(d, "State") == "Running"; }
+            e.Note("Services du son de Windows", services ? "en marche" : "arrêtés", services ? 1 : 3, services ? "Bien" : "À relancer"); int[] v = null; try { v = Machine.Volume(); } catch (Exception) { }
+            if (v == null) e.Note("Sortie du son", "aucune trouvée", 3, "Enceintes ou casque débranchés ?"); else { e.Note("Son coupé", v[1] == 1 ? "oui" : "non", v[1] == 1 ? 3 : 1, v[1] == 1 ? "À remettre" : "Bien"); e.Note("Volume général", v[0] + " %", v[0] < 10 ? 3 : v[0] < 25 ? 2 : 1, v[0] < 10 ? "Presque muet" : v[0] < 25 ? "Assez bas" : "Bien"); }
+            foreach (Dictionary<string, object> d in Machine.Lire("SELECT Name, Status, ConfigManagerErrorCode FROM Win32_SoundDevice")) { bool bon = N(d, "ConfigManagerErrorCode") == 0; e.Note(S(d, "Name"), bon ? "reconnu" : "en erreur", bon ? 1 : 3, bon ? "Bien" : "Pilote à réinstaller"); }
+            e.Verdict = !services ? "Le service du son est arrêté. Cliquez sur « Relancer le son de Windows »." : v == null ? "Windows ne trouve aucune sortie de son. Vérifiez le branchement, puis cliquez sur « Relancer le son de Windows »." : v[1] == 1 || v[0] < 10 ? "Le son est simplement coupé ou trop bas. Cliquez sur « Remettre le son »." : "Windows envoie bien du son. Il part peut-être vers un autre appareil (écran, casque) : cliquez sur « Choisir la sortie ».";
+            return e;
+        }
+
+        // ------------------------------------------------------------ Barre des tâches, logiciels
+        public static Examen Barre(Suivi s) { Examen e = new Examen(); e.Verdict = "Barre des tâches, menu Démarrer ou Bureau figés : cliquez sur « Relancer la barre des tâches »."; e.Note("Ce qui va se passer", "l'écran clignote quelques secondes", 1, "Vos logiciels restent ouverts"); e.Note("Les fenêtres de dossiers", "elles se ferment", 2, "Vos fichiers ne risquent rien"); return e; }
+        public static Examen Bloques(Suivi s)
+        {
+            Examen e = new Examen(); e.Logiciels = Machine.Logiciels().OrderByDescending(x => x.Bloque).ThenBy(x => x.Titre, StringComparer.CurrentCultureIgnoreCase).ToList();
+            foreach (Logiciel l in e.Logiciels) e.Note(Format.Court(l.Titre, 70), l.Bloque ? "ne répond plus" : "répond", l.Bloque ? 3 : 1, Format.Taille(l.Memoire) + " de mémoire"); int n = e.Logiciels.Count(x => x.Bloque);
+            e.Verdict = n == 0 ? "Aucun logiciel bloqué. Pour en fermer un quand même, cliquez sur sa ligne puis sur « Fermer de force »." : n == 1 ? "Un logiciel ne répond plus. Attendez une minute, puis cliquez sur sa ligne et sur « Fermer de force »." : n + " logiciels ne répondent plus. Cliquez sur une ligne, puis sur « Fermer de force ».";
+            return e;
+        }
+
+        static Remede Reglage(string nom, string adresse) { return new Remede { Nom = nom, Direct = true, Faire = delegate { Process.Start(new ProcessStartInfo(adresse) { UseShellExecute = true }); } }; }
+        public static readonly Panne[] Toutes = {
+            new Panne { Nom = "Imprimante", Aide = "L'imprimante ne sort rien", Examiner = Imprimante, Remedes = new[] {
+                new Remede { Nom = "Débloquer l'imprimante", Fort = true, Accord = "Débloquer l'imprimante ?\n\nLes impressions en attente sont effacées : il faudra les relancer. Windows va vous demander une autorisation.", Apres = "C'est débloqué. Relancez votre impression.", Faire = Debloquer },
+                new Remede { Nom = "La remettre en ligne", Utile = delegate(Examen e) { return e.Cible != null; }, Apres = "C'est demandé. Si elle reste hors ligne, vérifiez qu'elle est allumée et reliée.", Faire = delegate(Examen e, LigneBilan x) { Machine.EnLigne(e.Cible); } }, Reglage("Imprimantes de Windows", "ms-settings:printers") } },
+            new Panne { Nom = "Internet", Aide = "Plus d'internet, ou très lent", Examiner = Internet, Remedes = new[] {
+                new Remede { Nom = "Réparer la connexion", Fort = true, Accord = "Réparer la connexion ?\n\nLa carte réseau est éteinte puis rallumée : internet se coupe une quinzaine de secondes. Un téléchargement en cours serait interrompu. Windows va vous demander une autorisation.", Apres = "C'est fait. L'examen ci-dessous vient d'être refait.", Faire = delegate(Examen e, LigneBilan x) { Machine.Executer(CommandeReseau(e.Cible), true, 90000); } },
+                new Remede { Nom = "Remise à zéro complète", Accord = "Remettre à zéro tout le réseau de Windows ?\n\nÀ garder pour les cas difficiles. Un réglage spécial fait par quelqu'un (adresse fixe, VPN) serait perdu. Il faudra redémarrer le PC ensuite.", Apres = "C'est fait. Redémarrez maintenant le PC (Démarrer, puis Redémarrer).", Faire = delegate(Examen e, LigneBilan x) { Machine.Executer("netsh winsock reset & netsh int ip reset & ipconfig /flushdns", true, 90000); } }, Reglage("Réseau de Windows", "ms-settings:network-status") } },
+            new Panne { Nom = "Son", Aide = "On n'entend plus rien", Examiner = LeSon, Remedes = new[] {
+                new Remede { Nom = "Remettre le son", Fort = true, Apres = "Le son est remis.", Faire = delegate(Examen e, LigneBilan x) { Machine.RemettreSon(); System.Media.SystemSounds.Asterisk.Play(); } },
+                new Remede { Nom = "Relancer le son de Windows", Accord = "Relancer le son de Windows ?\n\nWindows va vous demander une autorisation. Il faudra peut-être relancer la vidéo ou la musique en cours.", Apres = "Le son de Windows est relancé.", Faire = delegate(Examen e, LigneBilan x) { Fait(Machine.Executer("net stop Audiosrv /y & net stop AudioEndpointBuilder /y & net start AudioEndpointBuilder & net start Audiosrv", true, 90000)); } }, Reglage("Choisir la sortie", "ms-settings:sound") } },
+            new Panne { Nom = "Barre des tâches", Aide = "Le Bureau ou le menu Démarrer est figé", Examiner = Barre, Remedes = new[] { new Remede { Nom = "Relancer la barre des tâches", Fort = true, Accord = "Relancer la barre des tâches ?\n\nVos logiciels restent ouverts, seules les fenêtres de dossiers se ferment.", Apres = "C'est relancé.", Faire = delegate(Examen e, LigneBilan x) { Machine.RelancerBarre(); } } } },
+            new Panne { Nom = "Logiciel bloqué", Aide = "Une fenêtre ne répond plus", Examiner = Bloques, Remedes = new[] { new Remede { Nom = "Fermer de force", Fort = true, Accord = "Fermer « {0} » de force ?\n\nTout ce qui n'est pas enregistré dans ce logiciel est perdu.", Apres = "C'est fermé.", Faire = delegate(Examen e, LigneBilan x) { Machine.Fermer(e.Logiciels[e.Lignes.IndexOf(x)].Id); } } } } };
+    }
+
+    public class PageDepannage : Page
+    {
+        public override string Nom { get { return "Dépannage"; } }
+        public override string Resume { get { return "Imprimante, internet, son..."; } }
+        public readonly DataGridView Liste; readonly List<Button> cas = new List<Button>(); public int Choix = -1; public Examen Dernier;
+
+        public PageDepannage()
+        {
+            Rangee r = Ui.Ligne(); for (int i = 0; i < Pannes.Toutes.Length; i++) { int n = i; Button b = Ui.Simple(Pannes.Toutes[i].Nom, delegate { Choisir(n); }); cas.Add(b); r.Controls.Add(b); } haut.Controls.Add(r);
+            etat.Text = "L'examen regarde sans rien changer. Une réparation demande toujours votre accord.";
+            Liste = Ui.Grille(false, "", new Colonne("Vérification", 40, 0, false), new Colonne("Résultat", 30, 0, false), new Colonne("Avis", 30, 0, false)); zone.Controls.Add(Liste); Montrer(Liste, false, "Qu'est-ce qui ne va pas ? Choisissez en haut.\n\n" + string.Join("\n", Pannes.Toutes.Select(p => p.Nom + " : " + p.Aide.ToLower()).ToArray()));
+        }
+        public void Choisir(int n)
+        {
+            if (Occupe) return; Choix = n; for (int i = 0; i < cas.Count; i++) { bool o = i == n; cas[i].BackColor = o ? Ui.Lagon : Color.White; cas[i].ForeColor = o ? Color.White : Ui.Encre; }
+            Examiner(null);
+        }
+        void Examiner(string avant)
+        {
+            Panne p = Pannes.Toutes[Choix]; boutonsBas.Controls.Clear(); total.Text = ""; Montrer(Liste, false, "Examen en cours..."); Travailler("Examen en cours...", delegate(Suivi s) { return p.Examiner(s); }, delegate(object o) { Afficher((Examen)o, avant); });
+        }
+        void Afficher(Examen e, string avant)
+        {
+            Dernier = e; Panne p = Pannes.Toutes[Choix]; Liste.Rows.Clear();
+            foreach (LigneBilan x in e.Lignes) { DataGridViewRow r = Ui.Rang(Liste, x, x.Quoi, x.Valeur, x.Avis); r.Cells[1].Style.ForeColor = r.Cells[2].Style.ForeColor = x.Niveau == 3 ? Ui.Corail : x.Niveau == 2 ? Color.FromArgb(150, 92, 0) : Ui.Lagon; if (x.Niveau >= 2) r.Cells[1].Style.Font = new Font(Liste.Font, FontStyle.Bold); Liste.Rows.Add(r); }
+            Montrer(Liste, true, ""); Liste.ClearSelection(); if (e.Logiciels != null && e.Logiciels.Count > 0 && e.Logiciels[0].Bloque) Liste.Rows[0].Selected = true;
+            etat.Text = (avant == null ? "" : avant + " ") + e.Verdict; boutonsBas.Controls.Clear(); foreach (Remede x in p.Remedes) if (x.Utile(e)) { Remede y = x; boutonsBas.Controls.Add(y.Fort ? Ui.Bouton(y.Nom, Ui.Corail, Color.White, delegate { Reparer(y); }) : Ui.Simple(y.Nom, delegate { Reparer(y); })); }
+            boutonsBas.Controls.Add(Ui.Simple("Refaire l'examen", delegate { Examiner(null); }));
+        }
+        public void Reparer(Remede r)
+        {
+            if (Occupe) return; if (r.Direct) { try { r.Faire(Dernier, null); } catch (Exception) { Ui.Dire(this, "Windows n'a pas pu ouvrir ce réglage."); } return; }
+            LigneBilan x = Ui.Choisi(Liste) as LigneBilan; if (Dernier.Logiciels != null && x == null) { Ui.Dire(this, "Cliquez d'abord sur la ligne du logiciel à fermer."); return; }
+            if (r.Accord != null && !Ui.Demander(this, string.Format(r.Accord, x == null ? "" : x.Quoi))) return; Examen e = Dernier;
+            Travailler(r.Nom + "...", delegate(Suivi s) { try { r.Faire(e, x); return r.Apres; } catch (Refus) { return "Autorisation refusée : rien n'a été changé."; } }, delegate(object o) { Examiner((string)o); });
+        }
+        protected override void Interrompu() { if (Dernier != null && Liste.Rows.Count > 0) Montrer(Liste, true, ""); else Montrer(Liste, false, "L'examen n'a pas abouti. Cliquez de nouveau sur votre problème, en haut."); }
+    }
+
+    // ================================================================ Code Wi-Fi, avec un QR code pour les invités
+
+    // Fabrique un QR code (octets, correction moyenne), sans rien demander à internet.
+    public static class CodeQr
+    {
+        // Par taille de 1 à 10 : octets de correction par bloc, puis nombre de blocs et octets de données par bloc
+        static readonly int[][] tailles = { new[] { 10, 1, 16 }, new[] { 16, 1, 28 }, new[] { 26, 1, 44 }, new[] { 18, 2, 32 }, new[] { 24, 2, 43 }, new[] { 16, 4, 27 }, new[] { 18, 4, 31 }, new[] { 22, 2, 38, 2, 39 }, new[] { 22, 3, 36, 2, 37 }, new[] { 26, 4, 43, 1, 44 } };
+        static readonly int[][] reperes = { new int[0], new[] { 6, 18 }, new[] { 6, 22 }, new[] { 6, 26 }, new[] { 6, 30 }, new[] { 6, 34 }, new[] { 6, 22, 38 }, new[] { 6, 24, 42 }, new[] { 6, 26, 46 }, new[] { 6, 28, 50 } };
+        static readonly byte[] exp = new byte[512], log = new byte[256];
+        static CodeQr() { int x = 1; for (int i = 0; i < 255; i++) { exp[i] = exp[i + 255] = (byte)x; log[x] = (byte)i; x <<= 1; if (x > 255) x ^= 0x11D; } }
+        static int Fois(int a, int b) { return a == 0 || b == 0 ? 0 : exp[log[a] + log[b]]; }
+
+        static byte[] Correction(byte[] d, int n)
+        {
+            byte[] g = new byte[n]; g[n - 1] = 1; int r = 1; for (int i = 0; i < n; i++) { for (int j = 0; j < n; j++) { g[j] = (byte)Fois(g[j], r); if (j + 1 < n) g[j] ^= g[j + 1]; } r = Fois(r, 2); }
+            byte[] s = new byte[n]; foreach (byte o in d) { int f = o ^ s[0]; Array.Copy(s, 1, s, 0, n - 1); s[n - 1] = 0; for (int i = 0; i < n; i++) s[i] ^= (byte)Fois(g[i], f); }
+            return s;
+        }
+
+        public static bool[,] Faire(string texte)
+        {
+            byte[] d = Encoding.UTF8.GetBytes(texte); int v = 0; for (; v < 10; v++) { int[] t = tailles[v]; int cap = 0; for (int i = 1; i < t.Length; i += 2) cap += t[i] * t[i + 1]; if (4 + (v < 9 ? 8 : 16) + d.Length * 8 <= cap * 8) break; } if (v == 10) throw new PasPossible("texte trop long");
+            int[] c = tailles[v]; int total = 0; for (int i = 1; i < c.Length; i += 2) total += c[i] * c[i + 1]; List<bool> bits = new List<bool>(); Action<int, int> met = delegate(int x, int n) { for (int i = n - 1; i >= 0; i--) bits.Add((x >> i & 1) == 1); };
+            met(4, 4); met(d.Length, v < 9 ? 8 : 16); foreach (byte o in d) met(o, 8); met(0, Math.Min(4, total * 8 - bits.Count)); while (bits.Count % 8 != 0) bits.Add(false); for (int i = 0; bits.Count < total * 8; i++) met(i % 2 == 0 ? 0xEC : 0x11, 8);
+            byte[] m = new byte[total]; for (int i = 0; i < bits.Count; i++) if (bits[i]) m[i / 8] |= (byte)(128 >> i % 8);
+            List<byte[]> blocs = new List<byte[]>(), corr = new List<byte[]>(); int p = 0; for (int i = 1; i < c.Length; i += 2) for (int k = 0; k < c[i]; k++) { byte[] b = m.Skip(p).Take(c[i + 1]).ToArray(); p += c[i + 1]; blocs.Add(b); corr.Add(Correction(b, c[0])); }
+            List<byte> suite = new List<byte>(); for (int i = 0; i < blocs.Max(b => b.Length); i++) foreach (byte[] b in blocs) if (i < b.Length) suite.Add(b[i]); for (int i = 0; i < c[0]; i++) foreach (byte[] b in corr) suite.Add(b[i]);
+
+            int N = 21 + 4 * v; bool[,] q = new bool[N, N], fixe = new bool[N, N]; Action<int, int, bool> pose = delegate(int y, int x, bool o) { if (y >= 0 && x >= 0 && y < N && x < N) { q[y, x] = o; fixe[y, x] = true; } };
+            foreach (int[] o in new[] { new[] { 3, 3 }, new[] { 3, N - 4 }, new[] { N - 4, 3 } }) for (int y = -4; y <= 4; y++) for (int x = -4; x <= 4; x++) { int e = Math.Max(Math.Abs(x), Math.Abs(y)); pose(o[0] + y, o[1] + x, e != 2 && e != 4); }
+            for (int i = 8; i < N - 8; i++) { pose(6, i, i % 2 == 0); pose(i, 6, i % 2 == 0); }
+            foreach (int a in reperes[v]) foreach (int b in reperes[v]) if (!fixe[a, b] || a == 6 && b > 6 && b < N - 9 || b == 6 && a > 6 && a < N - 9) for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) pose(a + y, b + x, Math.Max(Math.Abs(x), Math.Abs(y)) != 1);
+            for (int i = 0; i < 9; i++) { if (i != 6) { fixe[8, i] = fixe[i, 8] = true; } if (i < 8) { fixe[8, N - 1 - i] = fixe[N - 1 - i, 8] = true; } } q[N - 8, 8] = true;
+            if (v >= 6) { int r = v + 1; for (int i = 0; i < 12; i++) r = r << 1 ^ (r >> 11) * 0x1F25; int z = v + 1 << 12 | r; for (int i = 0; i < 18; i++) { bool o = (z >> i & 1) == 1; pose(i / 3, N - 11 + i % 3, o); pose(N - 11 + i % 3, i / 3, o); } }
+            int k2 = 0; for (int dr = N - 1; dr >= 1; dr -= 2) { if (dr == 6) dr = 5; for (int e = 0; e < N; e++) for (int j = 0; j < 2; j++) { int x = dr - j, y = ((dr + 1) & 2) == 0 ? N - 1 - e : e; if (!fixe[y, x] && k2 < suite.Count * 8) { q[y, x] = (suite[k2 >> 3] >> 7 - (k2 & 7) & 1) == 1; k2++; } } }
+
+            bool[,] mieux = null; int score = int.MaxValue;
+            for (int f = 0; f < 8; f++)
+            {
+                bool[,] w = (bool[,])q.Clone(); for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) if (!fixe[y, x] && Masque(f, y, x)) w[y, x] = !w[y, x];
+                int r = f; for (int i = 0; i < 10; i++) r = r << 1 ^ (r >> 9) * 0x537; int z = (f << 10 | r) ^ 0x5412;       // correction moyenne : 00
+                for (int i = 0; i < 15; i++) { bool o = (z >> i & 1) == 1; if (i < 6) w[i, 8] = o; else if (i < 8) w[i + 1, 8] = o; else if (i == 8) w[8, 7] = o; else w[8, 14 - i] = o; if (i < 8) w[8, N - 1 - i] = o; else w[N - 15 + i, 8] = o; } w[N - 8, 8] = true;
+                int g = Penalite(w, N); if (g < score) { score = g; mieux = w; }
+            }
+            return mieux;
+        }
+        static bool Masque(int f, int y, int x) { switch (f) { case 0: return (y + x) % 2 == 0; case 1: return y % 2 == 0; case 2: return x % 3 == 0; case 3: return (y + x) % 3 == 0; case 4: return (y / 2 + x / 3) % 2 == 0; case 5: return y * x % 2 + y * x % 3 == 0; case 6: return (y * x % 2 + y * x % 3) % 2 == 0; default: return ((y + x) % 2 + y * x % 3) % 2 == 0; } }
+        static int Penalite(bool[,] w, int N)
+        {
+            int p = 0, noirs = 0; for (int s = 0; s < 2; s++) for (int a = 0; a < N; a++) { int l = 0; bool c = false; for (int b = 0; b < N; b++) { bool o = s == 0 ? w[a, b] : w[b, a]; if (b > 0 && o == c) l++; else { l = 1; c = o; } if (l == 5) p += 3; else if (l > 5) p++; if (s == 0 && o) noirs++; } }
+            for (int y = 0; y + 1 < N; y++) for (int x = 0; x + 1 < N; x++) if (w[y, x] == w[y, x + 1] && w[y, x] == w[y + 1, x] && w[y, x] == w[y + 1, x + 1]) p += 3;
+            return p + Math.Abs(noirs * 20 - N * N * 10) / (N * N) * 10;
+        }
+        public static Bitmap Image(bool[,] q, int cote)
+        {
+            int n = q.GetLength(0) + 8, pas = Math.Max(1, cote / n); Bitmap b = new Bitmap(n * pas, n * pas, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            using (Graphics g = Graphics.FromImage(b)) { g.Clear(Color.White); for (int y = 0; y < n - 8; y++) for (int x = 0; x < n - 8; x++) if (q[y, x]) g.FillRectangle(Brushes.Black, (x + 4) * pas, (y + 4) * pas, pas, pas); } return b;
+        }
+    }
+
+    public class ReseauWifi
+    {
+        public string Nom, Code, Genre = ""; public bool Ici, Cache, Verrouille;
+        public string Etat { get { return Verrouille ? "autorisation nécessaire" : !string.IsNullOrEmpty(Code) ? "code enregistré" : Genre == "open" ? "réseau sans code" : "identifiant personnel, pas de code"; } }
+        static string Prudent(string t) { return Regex.Replace(t, "([\\\\;,:\"])", "\\$1"); }
+        public string PourTelephone { get { return "WIFI:T:" + (string.IsNullOrEmpty(Code) ? "nopass" : Genre == "WEP" || Genre == "shared" ? "WEP" : "WPA") + ";S:" + Prudent(Nom) + ";" + (string.IsNullOrEmpty(Code) ? "" : "P:" + Prudent(Code) + ";") + (Cache ? "H:true;" : "") + ";"; } }
+
+        public static ReseauWifi Depuis(string xml)
+        {
+            XmlDocument d = new XmlDocument(); d.XmlResolver = null; d.LoadXml(xml.TrimStart('\uFEFF')); Func<string, string> l = delegate(string n) { XmlNode x = d.SelectSingleNode("//*[local-name()='" + n + "']"); return x == null ? null : x.InnerText; };
+            XmlNode s = d.SelectSingleNode("//*[local-name()='SSID']/*[local-name()='name']"); string auth = l("authentication") ?? "", chiffre = l("encryption") ?? "", cle = l("keyMaterial");
+            return new ReseauWifi { Nom = s != null ? s.InnerText : l("name"), Genre = chiffre == "WEP" ? "WEP" : auth, Cache = l("nonBroadcast") == "true", Verrouille = cle != null && l("protected") == "true", Code = l("protected") == "true" ? null : cle };
+        }
+    }
+
+    public static class Wifi
+    {
+        [DllImport("wlanapi.dll")] static extern uint WlanOpenHandle(uint version, IntPtr r, out uint v, out IntPtr h);
+        [DllImport("wlanapi.dll")] static extern uint WlanCloseHandle(IntPtr h, IntPtr r);
+        [DllImport("wlanapi.dll")] static extern uint WlanEnumInterfaces(IntPtr h, IntPtr r, out IntPtr l);
+        [DllImport("wlanapi.dll")] static extern uint WlanGetProfileList(IntPtr h, ref Guid i, IntPtr r, out IntPtr l);
+        [DllImport("wlanapi.dll", CharSet = CharSet.Unicode)] static extern uint WlanGetProfile(IntPtr h, ref Guid i, string nom, IntPtr r, out IntPtr xml, ref uint options, out uint acces);
+        [DllImport("wlanapi.dll")] static extern uint WlanQueryInterface(IntPtr h, ref Guid i, int quoi, IntPtr r, out uint taille, out IntPtr d, IntPtr t);
+        [DllImport("wlanapi.dll")] static extern void WlanFreeMemory(IntPtr p);
+
+        public static Func<List<ReseauWifi>> Lister = delegate
+        {
+            List<ReseauWifi> r = new List<ReseauWifi>(); IntPtr h; uint v; uint e;
+            try { e = WlanOpenHandle(2, IntPtr.Zero, out v, out h); } catch (DllNotFoundException) { return null; } if (e != 0) return null;
+            try
+            {
+                IntPtr l; if (WlanEnumInterfaces(h, IntPtr.Zero, out l) != 0) return null; int n = Marshal.ReadInt32(l); if (n == 0) { WlanFreeMemory(l); return null; }
+                for (int i = 0; i < n; i++)
+                {
+                    Guid g = (Guid)Marshal.PtrToStructure(new IntPtr(l.ToInt64() + 8 + 532 * i), typeof(Guid)); string ici = ""; uint t; IntPtr d;
+                    try { if (WlanQueryInterface(h, ref g, 7, IntPtr.Zero, out t, out d, IntPtr.Zero) == 0) { ici = Marshal.PtrToStringUni(new IntPtr(d.ToInt64() + 8)); WlanFreeMemory(d); } } catch (Exception) { }
+                    IntPtr p; if (WlanGetProfileList(h, ref g, IntPtr.Zero, out p) != 0) continue; int m = Marshal.ReadInt32(p);
+                    for (int k = 0; k < m; k++)
+                    {
+                        string nom = Marshal.PtrToStringUni(new IntPtr(p.ToInt64() + 8 + 516 * k)); IntPtr x; uint options = 4, acces; if (WlanGetProfile(h, ref g, nom, IntPtr.Zero, out x, ref options, out acces) != 0) continue;
+                        try { ReseauWifi w = ReseauWifi.Depuis(Marshal.PtrToStringUni(x)); w.Ici = nom == ici; if (!r.Any(y => y.Nom == w.Nom)) r.Add(w); } catch (XmlException) { } finally { WlanFreeMemory(x); }
+                    }
+                    WlanFreeMemory(p);
+                }
+                WlanFreeMemory(l);
+            }
+            finally { WlanCloseHandle(h, IntPtr.Zero); }
+            return r.OrderByDescending(x => x.Ici).ThenBy(x => x.Nom, StringComparer.CurrentCultureIgnoreCase).ToList();
+        };
+
+        // Si Windows réserve les codes à l'administrateur : on les demande une fois, puis tout est effacé aussitôt.
+        public static List<ReseauWifi> AvecAccord()
+        {
+            string d = Path.Combine(Reglages.Dossier, "wifi-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(d); List<ReseauWifi> r = new List<ReseauWifi>();
+            try { Machine.Executer("netsh wlan export profile key=clear folder=\"" + d + "\"", true, 30000); foreach (string f in Directory.GetFiles(d, "*.xml")) try { r.Add(ReseauWifi.Depuis(File.ReadAllText(f))); } catch (XmlException) { } }
+            finally { for (int i = 0; i < 5; i++) try { Directory.Delete(d, true); break; } catch (Exception) { Thread.Sleep(200); } }
+            return r;
+        }
+    }
+
+    public class PageWifi : Page
+    {
+        public override string Nom { get { return "Code Wi-Fi"; } }
+        public override string Resume { get { return "Le retrouver, le donner à un invité"; } }
+        public readonly DataGridView Liste; public readonly PictureBox Dessin1 = new PictureBox(); readonly Panel droite = new Panel(), tout = new Panel(); public readonly TextBox Code = new TextBox(); readonly Label nom = new Label(), aide = new Label(); readonly Button copier, debloquer; public List<ReseauWifi> Reseaux;
+
+        public PageWifi()
+        {
+            haut.Controls.Add(Ui.Ligne(Ui.Principal("Relire les réseaux", delegate { Lancer(); }))); etat.Text = "Les codes viennent de Windows. Le programme ne les enregistre pas et ne les envoie nulle part.";
+            Liste = Ui.Grille(false, "", new Colonne("Réseau", 55, 0, false), new Colonne("", 45, 0, false)); Liste.SelectionChanged += delegate { Montrer1(Ui.Choisi(Liste) as ReseauWifi); };
+            droite.Dock = DockStyle.Right; droite.Width = Ui.P(380); droite.BackColor = Color.White; tout.Dock = DockStyle.Fill; tout.Controls.Add(Liste); tout.Controls.Add(droite); zone.Controls.Add(tout);
+            nom.UseMnemonic = false; nom.AutoEllipsis = true; nom.Font = new Font("Segoe UI", 13f, FontStyle.Bold); nom.TextAlign = ContentAlignment.MiddleCenter; aide.UseMnemonic = false; aide.ForeColor = Ui.Gris; aide.TextAlign = ContentAlignment.TopCenter;
+            Code.ReadOnly = true; Code.BackColor = Color.White; Code.BorderStyle = BorderStyle.FixedSingle; Code.TextAlign = HorizontalAlignment.Center; Code.Font = new Font("Consolas", 14f); Dessin1.SizeMode = PictureBoxSizeMode.CenterImage;
+            copier = Ui.Bouton("Copier le code", Ui.LagonClair, Ui.Encre, delegate { try { Clipboard.SetText(Code.Text); etat.Text = "Le code est copié. Collez-le avec Ctrl + V."; } catch (Exception) { Ui.Dire(this, "Windows n'a pas voulu copier. Réessayez."); } });
+            foreach (Control c in new Control[] { nom, Code, copier, Dessin1, aide }) droite.Controls.Add(c); droite.Resize += delegate { Placer(); }; Montrer(tout, false, "Lecture des réseaux...");
+            debloquer = Ui.Principal("Afficher les codes", delegate { LancerAvecAccord(); }); debloquer.Visible = false; boutonsBas.Controls.Add(debloquer); boutonsBas.Controls.Add(Ui.Simple("Wi-Fi de Windows", delegate { Ui.Ouvrir(this, "ms-settings:network-wifi", ""); }));
+        }
+        void Placer()
+        {
+            int l = droite.Width - Ui.P(30), x = Ui.P(20), y = Ui.P(6); nom.SetBounds(x, y, l, Ui.P(30)); y += Ui.P(36); Code.SetBounds(x, y, l, Code.Height); y += Code.Height + Ui.P(8); Size b = copier.PreferredSize; copier.Location = new Point(x + (l - b.Width) / 2, y); y += b.Height + Ui.P(6);
+            int h = Math.Max(Ui.P(120), Math.Min(Ui.P(300), droite.Height - y - Ui.P(60))); Dessin1.SetBounds(x, y, l, h); aide.SetBounds(x, y + h + Ui.P(4), l, Ui.P(50));
+        }
+        public override void Ouverture() { if (Reseaux == null && !Occupe) Lancer(); }
+        public void Lancer() { debloquer.Visible = false; Travailler("Lecture des réseaux...", delegate(Suivi s) { return Wifi.Lister(); }, delegate(object o) { Afficher((List<ReseauWifi>)o); }); }
+        void LancerAvecAccord()
+        {
+            if (!Ui.Demander(this, "Windows réserve ces codes à l'administrateur du PC et va vous demander une autorisation.\n\nContinuer ?")) return;
+            Travailler("Lecture des codes...", delegate(Suivi s) { try { return Wifi.AvecAccord(); } catch (Refus) { return null; } }, delegate(object o)
+            { List<ReseauWifi> l = (List<ReseauWifi>)o; if (l == null) { etat.Text = "Autorisation refusée : les codes restent cachés."; return; } foreach (ReseauWifi w in Reseaux) { ReseauWifi n = l.FirstOrDefault(x => x.Nom == w.Nom && x.Code != null); if (n != null) { w.Code = n.Code; w.Verrouille = false; } } Afficher(Reseaux); });
+        }
+        void Afficher(List<ReseauWifi> l)
+        {
+            Reseaux = l; Liste.Rows.Clear(); etat.Text = "Les codes viennent de Windows. Le programme ne les enregistre pas et ne les envoie nulle part."; if (l == null || l.Count == 0) { Montrer(tout, false, l == null ? "Ce PC n'a pas de Wi-Fi, ou il est coupé.\n\nSur un PC relié par un câble, c'est normal : le code est écrit sous la box." : "Aucun réseau Wi-Fi n'est enregistré sur ce PC."); return; }
+            Montrer(tout, true, ""); Liste.Rows.AddRange(l.Select(w => { DataGridViewRow r = Ui.Rang(Liste, w, w.Nom + (w.Ici ? " (en ce moment)" : ""), w.Etat); r.Cells[1].Style.ForeColor = Ui.Gris; return r; }).ToArray());
+            debloquer.Visible = l.Any(w => w.Verrouille); Liste.ClearSelection(); Liste.Rows[0].Selected = true; Montrer1(l[0]); Placer();
+        }
+        void Montrer1(ReseauWifi w)
+        {
+            Image a = Dessin1.Image; Dessin1.Image = null; if (a != null) a.Dispose(); bool bon = w != null && !w.Verrouille && (!string.IsNullOrEmpty(w.Code) || w.Genre == "open"); nom.Text = w == null ? "" : w.Nom; Code.Text = w != null && w.Code != null ? w.Code : ""; Code.Visible = copier.Visible = w != null && !string.IsNullOrEmpty(w.Code);
+            if (bon) try { Dessin1.Image = CodeQr.Image(CodeQr.Faire(w.PourTelephone), Dessin1.Height > 50 ? Math.Min(Dessin1.Width, Dessin1.Height) : Ui.P(260)); } catch (PasPossible) { bon = false; }
+            aide.Text = w == null ? "" : bon ? "Votre invité vise ce dessin avec l'appareil photo de son téléphone : il est connecté." : w.Verrouille ? "Cliquez sur « Afficher les codes », en bas." : "Ce réseau demande un identifiant personnel : il n'y a pas de code à donner.";
+        }
+        protected override void Interrompu() { Montrer(tout, false, "La lecture n'a pas abouti. Cliquez sur « Relire les réseaux »."); }
+    }
+
+    // ================================================================ Accueil, fichiers reçus et clic droit
+
+    public class Choisie { public string Phrase; public int Page, Cas = -1; }
+    public static class Numeros { public const int Accueil = 14, Alleger = 15, Ressemblance = 16, Depannage = 17, Wifi = 18; }
+
+    public class Tuile : Control
+    {
+        bool survol; public Tuile() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable, true); Cursor = Cursors.Hand; TabStop = true; }
+        protected override void OnMouseEnter(EventArgs e) { survol = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { survol = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) OnClick(EventArgs.Empty); base.OnKeyDown(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            bool vif = survol || Focused && ShowFocusCues; e.Graphics.Clear(vif ? Ui.LagonClair : Color.White); using (SolidBrush b = new SolidBrush(vif ? Ui.Corail : Ui.Lagon)) e.Graphics.FillRectangle(b, 0, 0, Ui.P(4), Height);
+            using (Font f = new Font("Segoe UI", 10.5f)) TextRenderer.DrawText(e.Graphics, Text, f, new Rectangle(Ui.P(14), 0, Width - Ui.P(18), Height), Ui.Encre, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    public class PageAccueil : Page
+    {
+        public override string Nom { get { return "Que voulez-vous faire ?"; } }
+        public override string Resume { get { return "Tout ce que sait faire le programme"; } }
+        static readonly string[] titres = { "Mes documents", "Ranger", "Mon PC" };
+        public static readonly Choisie[][] Phrases = {
+            new[] { new Choisie { Phrase = "Je cherche un fichier ou un mot", Page = 0 }, new Choisie { Phrase = "Modifier ou signer un PDF", Page = 3 }, new Choisie { Phrase = "Mon fichier est trop lourd pour un mail", Page = Numeros.Alleger }, new Choisie { Phrase = "Transformer des documents en PDF", Page = 2 }, new Choisie { Phrase = "Voir ce qui a changé entre deux versions", Page = 1 }, new Choisie { Phrase = "Renommer plusieurs fichiers d'un coup", Page = 6 } },
+            new[] { new Choisie { Phrase = "Mon PC est plein", Page = 4 }, new Choisie { Phrase = "Voir ce qui prend de la place", Page = 5 }, new Choisie { Phrase = "J'ai trop de photos qui se ressemblent", Page = Numeros.Ressemblance }, new Choisie { Phrase = "Ranger mes photos par année et par mois", Page = 8 }, new Choisie { Phrase = "Rassembler les fichiers qui ont un mot commun", Page = 7 }, new Choisie { Phrase = "Comparer une clé USB et le PC", Page = 9 }, new Choisie { Phrase = "Mettre mes dossiers à l'abri", Page = 10 } },
+            new[] { new Choisie { Phrase = "L'imprimante ne marche pas", Page = Numeros.Depannage, Cas = 0 }, new Choisie { Phrase = "Internet ne marche pas", Page = Numeros.Depannage, Cas = 1 }, new Choisie { Phrase = "Je n'ai plus de son", Page = Numeros.Depannage, Cas = 2 }, new Choisie { Phrase = "Une fenêtre est bloquée", Page = Numeros.Depannage, Cas = 4 }, new Choisie { Phrase = "Mon PC est lent", Page = 11 }, new Choisie { Phrase = "Donner le code Wi-Fi à un invité", Page = Numeros.Wifi }, new Choisie { Phrase = "Effacer mes traces", Page = 12 } } };
+        public Action<Choisie> Aller = delegate { }; public Action<string[]> Recevoir = delegate { }; readonly Panel fond = new Panel(); readonly List<Label> tetes = new List<Label>(); public readonly List<List<Tuile>> Tuiles = new List<List<Tuile>>(); readonly Button clic;
+
+        public PageAccueil()
+        {
+            etat.Text = "Choisissez une phrase, ou déposez un fichier n'importe où sur cette page."; fond.Dock = DockStyle.Fill; fond.BackColor = Color.White; fond.AutoScroll = true;
+            for (int c = 0; c < 3; c++)
+            {
+                Label l = new Label(); l.Text = titres[c]; l.Font = new Font("Segoe UI", 12f, FontStyle.Bold); l.ForeColor = Ui.Lagon; l.AutoSize = false; l.TextAlign = ContentAlignment.MiddleLeft; fond.Controls.Add(l); tetes.Add(l); List<Tuile> r = new List<Tuile>();
+                foreach (Choisie x in Phrases[c]) { Choisie y = x; Tuile t = new Tuile(); t.Text = x.Phrase; t.Click += delegate { Aller(y); }; fond.Controls.Add(t); r.Add(t); }
+                Tuiles.Add(r);
+            }
+            fond.Resize += delegate { Placer(); }; zone.Controls.Add(fond); Montrer(fond, true, ""); clic = Ui.Simple("", delegate { Basculer(); }); boutonsBas.Controls.Add(clic);
+            boutonsBas.Controls.Add(Ui.Principal("Choisir des fichiers...", delegate { string[] f = Ui.ChoisirFichiers(this, "Choisissez un ou plusieurs fichiers", "Tous les fichiers|*.*", true, ""); if (f != null) Recevoir(f); }));
+            foreach (Control k in Tous(this)) { k.AllowDrop = true; k.DragEnter += delegate(object s, DragEventArgs e) { e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; }; k.DragDrop += delegate(object s, DragEventArgs e) { string[] f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null) BeginInvoke(new Action(delegate { Recevoir(f); })); }; }
+            Bouton1(); Placer();
+        }
+        static IEnumerable<Control> Tous(Control c) { yield return c; foreach (Control x in c.Controls) foreach (Control y in Tous(x)) yield return y; }
+        void Placer()
+        {
+            int l = fond.ClientSize.Width, h = fond.ClientSize.Height, m = Ui.P(14); if (l < 100) return; int lc = (l - 4 * m) / 3, n = Phrases.Max(p => p.Length), tete = Ui.P(38), pas = Math.Max(Ui.P(42), Math.Min(Ui.P(64), (h - tete - m) / n)); int d = fond.AutoScrollPosition.Y;
+            for (int c = 0; c < 3; c++) { int x = m + c * (lc + m); tetes[c].SetBounds(x, d, lc, tete); for (int i = 0; i < Tuiles[c].Count; i++) Tuiles[c][i].SetBounds(x, d + tete + i * pas, lc, pas - Ui.P(6)); }
+        }
+        void Bouton1() { clic.Text = ClicDroit.Installe ? "Retirer du clic droit" : "Ajouter au clic droit"; clic.Visible = Natif.SousWindows; }
+        void Basculer()
+        {
+            try
+            {
+                if (ClicDroit.Installe) { ClicDroit.Retirer(); etat.Text = "« Mes outils PC » n'est plus dans le clic droit."; }
+                else { ClicDroit.Installer(); Ui.Dire(this, "C'est fait.\n\nFaites un clic droit sur un fichier, puis « Envoyer vers », puis « Mes outils PC ».\n\nSous Windows 11, cliquez d'abord sur « Afficher d'autres options »."); }
+            }
+            catch (Exception e) { Ui.Dire(this, "Windows n'a pas accepté : " + e.Message); }
+            Bouton1();
+        }
+    }
+
+    // Une entrée dans le menu « Envoyer vers » de Windows. Elle transmet les fichiers choisis au programme.
+    public static class ClicDroit
+    {
+        static string Raccourci { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.SendTo), "Mes outils PC.lnk"); } }
+        static string Script { get { return Path.Combine(Reglages.Dossier, "envoyer.ps1"); } }
+        static string Emplacement { get { return Path.Combine(Reglages.Dossier, "emplacement.txt"); } }
+        static string Demande { get { return Path.Combine(Reglages.Dossier, "demande.txt"); } }
+        public static bool Installe { get { try { return Natif.SousWindows && File.Exists(Raccourci); } catch (Exception) { return false; } } }
+        const string Texte = @"$d = Join-Path $env:LOCALAPPDATA 'MesOutilsPC'
+[IO.File]::WriteAllLines((Join-Path $d 'demande.tmp'), [string[]]@($args))
+Move-Item -LiteralPath (Join-Path $d 'demande.tmp') -Destination (Join-Path $d 'demande.txt') -Force
+$ouvert = $false
+try { $m = [Threading.Mutex]::OpenExisting('Local\MesOutilsPC'); $m.Close(); $ouvert = $true } catch { }
+if (-not $ouvert) {
+$p = [IO.File]::ReadAllText((Join-Path $d 'emplacement.txt')).Trim()
+if (Test-Path -LiteralPath $p) { Start-Process -FilePath $env:ComSpec -ArgumentList ('/c """"' + $p + '""""') }
+else { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show('Le fichier « Mes outils PC » a été déplacé. Ouvrez-le une fois, puis recommencez.', 'Mes outils PC') }
+}
+";
+        public static void Installer()
+        {
+            string p = MiseAJour.Programme; if (string.IsNullOrEmpty(p) || !File.Exists(p)) throw new IOException("le fichier « Mes outils PC » a été déplacé. Fermez ce programme et relancez-le.");
+            Ecrire(p); Type t = Type.GetTypeFromProgID("WScript.Shell", true); object w = Activator.CreateInstance(t), l = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, w, new object[] { Raccourci }); Type k = l.GetType();
+            Action<string, object> met = delegate(string n, object v) { k.InvokeMember(n, BindingFlags.SetProperty, null, l, new[] { v }); };
+            met("TargetPath", Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe")); met("Arguments", "-NoProfile -ExecutionPolicy RemoteSigned -File \"" + Script + "\""); met("WindowStyle", 7); met("IconLocation", Path.Combine(Environment.SystemDirectory, "shell32.dll") + ",43"); met("Description", "Choisir quoi faire de ces fichiers");
+            k.InvokeMember("Save", BindingFlags.InvokeMethod, null, l, null); if (!File.Exists(Raccourci)) throw new IOException("le raccourci n'a pas été créé.");
+        }
+        static void Ecrire(string p) { File.WriteAllText(Script, Texte.Replace("\r", "").Replace("\n", "\r\n"), new UTF8Encoding(true)); File.WriteAllText(Emplacement, p, new UTF8Encoding(true)); }
+        public static void Retirer() { File.Delete(Raccourci); foreach (string f in new[] { Script, Emplacement, Demande }) try { File.Delete(f); } catch (Exception) { } }
+        // Le programme a pu être déplacé ou mis à jour depuis.
+        public static void Actualiser() { try { string p = MiseAJour.Programme; if (Installe && !string.IsNullOrEmpty(p) && File.Exists(p)) Ecrire(p); } catch (Exception) { } }
+
+        // Les fichiers envoyés par le clic droit. La liste est effacée dès qu'elle est lue.
+        public static string[] Prendre()
+        {
+            string f = Demande; if (!File.Exists(f)) return null;
+            try { bool vieux = (DateTime.UtcNow - File.GetLastWriteTimeUtc(f)).TotalMinutes > 3; string[] l = File.ReadAllLines(f, Encoding.UTF8).Where(x => x.Length > 0).ToArray(); File.Delete(f); return vieux || l.Length == 0 ? null : l; }
+            catch (IOException) { return null; }
+        }
+    }
+
+    // Ce que l'on peut faire de fichiers reçus, selon ce qu'ils sont.
+    public static class Envoi
+    {
+        public static List<KeyValuePair<string, Action<Fenetre>>> Possibles(string[] recus)
+        {
+            List<KeyValuePair<string, Action<Fenetre>>> r = new List<KeyValuePair<string, Action<Fenetre>>>(); Action<string, Action<Fenetre>> met = delegate(string t, Action<Fenetre> a) { r.Add(new KeyValuePair<string, Action<Fenetre>>(t, a)); };
+            string[] f = recus.Where(File.Exists).ToArray(), d = recus.Where(Directory.Exists).ToArray(); Func<string, string> ext = delegate(string x) { return Path.GetExtension(x).ToLowerInvariant(); };
+            if (f.Length == 0 && d.Length == 2) met("Comparer ces deux dossiers", w => { PageComparer p = (PageComparer)w.Aller(9); p.C1.Case.Text = d[0]; p.C2.Case.Text = d[1]; p.Lancer(); });
+            if (f.Length == 0 && d.Length == 1)
+            {
+                met("Chercher un mot ou un fichier dedans", w => ((PageRecherche)w.Aller(0)).Dans(d[0])); met("Voir ce qui prend de la place", w => ((PageCarte)w.Aller(5)).Lancer(d[0])); met("Trouver les doublons et les gros fichiers", w => ((PageDoublons)w.Aller(4)).Lancer(d[0])); met("Trouver les photos presque identiques", w => ((PageRessemblance)w.Aller(Numeros.Ressemblance)).Lancer(d[0]));
+                met("Alléger les PDF, les photos et les documents", w => ((PageAlleger)w.Aller(Numeros.Alleger)).Recevoir(d)); met("Transformer ses documents en PDF", w => { PagePdf p = (PagePdf)w.Aller(2); p.Source.Case.Text = d[0]; p.Lister(); }); met("Regrouper ses fichiers par mot commun", w => { PageRegrouper p = (PageRegrouper)w.Aller(7); p.Source.Case.Text = d[0]; p.Lancer(null); }); met("Renommer ses fichiers", w => ((PageRenommer)w.Aller(6)).Ajouter(d));
+            }
+            if (f.Length > 0 && d.Length == 0)
+            {
+                if (f.Length == 1 && ext(f[0]) == ".pdf") met("L'ouvrir dans l'éditeur PDF", w => ((PageEditeur)w.Aller(3)).OuvrirFichier(f[0]));
+                if (f.Length == 2 && f.All(x => Lecteur.Extensions.Contains(ext(x)))) met("Voir ce qui a changé entre les deux", w => { PageVersions p = (PageVersions)w.Aller(1); bool ordre = File.GetLastWriteTime(f[0]) <= File.GetLastWriteTime(f[1]); p.Ancien.Case.Text = f[ordre ? 0 : 1]; p.Nouveau.Case.Text = f[ordre ? 1 : 0]; p.Lancer(); });
+                if (f.Any(x => MoteurAlleger.Connait(ext(x)))) met(f.Length == 1 ? "L'alléger pour un mail" : "Les alléger pour un mail", w => ((PageAlleger)w.Aller(Numeros.Alleger)).Recevoir(f));
+                if (f.Any(x => Convertisseur.Extensions.Contains(ext(x)))) met(f.Length == 1 ? "Le transformer en PDF" : "Les transformer en PDF", w => ((PagePdf)w.Aller(2)).Recevoir(f));
+                if (f.Length == 1) met("Regrouper les fichiers du même genre", w => ((PageRegrouper)w.Aller(7)).Lancer(f[0]));
+            }
+            if (f.Length > 0) met(recus.Length == 1 ? "Le renommer" : "Les renommer", w => ((PageRenommer)w.Aller(6)).Ajouter(recus));
+            return r;
+        }
+        public static void Proposer(Fenetre w, string[] recus)
+        {
+            recus = recus.Where(x => File.Exists(x) || Directory.Exists(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(); if (recus.Length == 0) { Ui.Dire(w, "Ces fichiers ne sont plus à cet endroit."); return; }
+            List<KeyValuePair<string, Action<Fenetre>>> l = Possibles(recus); if (l.Count == 0) { Ui.Dire(w, "Envoyez soit des fichiers, soit un dossier, soit deux dossiers à comparer."); return; }
+            string noms = string.Join("\n", recus.Take(3).Select(x => "« " + Format.Court(Path.GetFileName(x.TrimEnd('\\', '/')), 60) + " »").ToArray()) + (recus.Length > 3 ? "\net " + Format.Pluriel(recus.Length - 3, "autre", "autres") : "");
+            int c = Ui.Choisir(w, noms + "\n\nQue voulez-vous faire ?", l.Select(x => x.Key).ToArray()); if (c >= 0 && c < l.Count) l[c].Value(w);
+        }
+    }
+
     // ================================================================ Fenêtre principale
 
     public class BoutonMenu : Control
     {
-        public string Titre2, Resume; public bool Actif; bool survol;
+        public string Titre2, Resume; public bool Actif, Court; bool survol;
         public BoutonMenu()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable, true); Cursor = Cursors.Hand; TabStop = true;
@@ -5133,6 +6447,7 @@ document.currentScript.remove()})()</script>";
             e.Graphics.Clear(fond);
             if (Actif) using (SolidBrush b = new SolidBrush(Ui.Corail)) e.Graphics.FillRectangle(b, 0, 0, Ui.P(5), Height);
             TextFormatFlags t = TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+            if (Court) { using (Font g = new Font("Segoe UI", 10f, Actif ? FontStyle.Bold : FontStyle.Regular)) TextRenderer.DrawText(e.Graphics, Titre2, g, new Rectangle(Ui.P(18), 0, Width - Ui.P(24), Height), encre, t | TextFormatFlags.VerticalCenter); return; }
             using (Font g = new Font("Segoe UI", 10.5f, FontStyle.Bold)) TextRenderer.DrawText(e.Graphics, Titre2, g, new Rectangle(Ui.P(18), Ui.P(3), Width - Ui.P(24), Ui.P(22)), encre, t);
             using (Font p = new Font("Segoe UI", 8.5f)) TextRenderer.DrawText(e.Graphics, Resume, p, new Rectangle(Ui.P(18), Ui.P(23), Width - Ui.P(24), Ui.P(20)), Actif ? Ui.Gris : Color.FromArgb(214, 238, 240), t);
         }
@@ -5142,7 +6457,9 @@ document.currentScript.remove()})()</script>";
     {
         readonly Panel menu = new Panel(), centre = new Panel(); readonly List<BoutonMenu> boutons = new List<BoutonMenu>();
         readonly Dictionary<int, Page> pages = new Dictionary<int, Page>(); readonly Func<Page>[] fabrique;
-        public Page Courante;
+        public Page Courante; readonly ToolTip bulles = new ToolTip(); readonly System.Windows.Forms.Timer facteur = new System.Windows.Forms.Timer();
+        // Ordre d'affichage du menu : un groupe par ligne
+        static readonly int[][] ordre = { new[] { 14 }, new[] { 0, 1, 2, 15, 3 }, new[] { 4, 16, 5, 6, 7, 8 }, new[] { 9, 10, 11, 17, 18 }, new[] { 12, 13 } };
 
         public Fenetre()
         {
@@ -5153,15 +6470,17 @@ document.currentScript.remove()})()</script>";
             try { Icon = SystemIcons.Application; } catch (Exception) { }
             fabrique = new Func<Page>[] { delegate { return new PageRecherche(); }, delegate { return new PageVersions(); }, delegate { return new PagePdf(); }, delegate { PageEditeur p = new PageEditeur(); p.Menu = delegate(bool oui) { menu.Visible = oui; }; return p; },
                 delegate { return new PageDoublons(); }, delegate { return new PageCarte(); }, delegate { return new PageRenommer(); }, delegate { return new PageRegrouper(); }, delegate { return new PagePhotos(); },
-                delegate { return new PageComparer(); }, delegate { PageSauvegarde p = new PageSauvegarde(); p.Change = delegate { boutons[10].Resume = MoteurSauvegarde.Resume(); boutons[10].Invalidate(); }; return p; }, delegate { return new PageBilan(); }, delegate { PageNettoyage p = new PageNettoyage(); p.Oublier = Oublier; p.ToutLibre = delegate { return !pages.Values.Any(x => x.Occupe); }; return p; }, delegate { PageMiseAJour p = new PageMiseAJour(); p.ToutLibre = delegate { return !pages.Values.Any(x => x.Occupe && x != p); }; return p; } };
+                delegate { return new PageComparer(); }, delegate { PageSauvegarde p = new PageSauvegarde(); p.Change = delegate { boutons[10].Resume = MoteurSauvegarde.Resume(); boutons[10].Invalidate(); }; return p; }, delegate { return new PageBilan(); }, delegate { PageNettoyage p = new PageNettoyage(); p.Oublier = Oublier; p.ToutLibre = delegate { return !pages.Values.Any(x => x.Occupe); }; return p; }, delegate { PageMiseAJour p = new PageMiseAJour(); p.ToutLibre = delegate { return !pages.Values.Any(x => x.Occupe && x != p); }; return p; },
+                delegate { PageAccueil p = new PageAccueil(); p.Aller = delegate(Choisie c) { Page q = Aller(c.Page); if (c.Cas >= 0) ((PageDepannage)q).Choisir(c.Cas); }; p.Recevoir = delegate(string[] f) { Envoi.Proposer(this, f); }; return p; }, delegate { return new PageAlleger(); }, delegate { return new PageRessemblance(); }, delegate { return new PageDepannage(); }, delegate { return new PageWifi(); } };
             string[,] noms = { { "Recherche", "Un nom de fichier, un mot" }, { "Deux versions", "Ce qui a changé dans un document" }, { "Conversion en PDF", "Tout un dossier d'un seul coup" }, { "Éditeur PDF", "Modifier, fusionner, signer" },
                 { "Doublons, gros fichiers", "Récupérer de la place" }, { "Carte du disque", "Les dossiers les plus lourds" }, { "Renommeur", "Plusieurs fichiers d'un coup" }, { "Regrouper par mot", "Un dossier par mot commun" }, { "Trieur de photos", "Par année et par mois" },
-                { "Comparateur", "PC et clé USB côte à côte" }, { "Sauvegarde", MoteurSauvegarde.Resume() }, { "Bilan du PC", "Place, santé, démarrage" }, { "Nettoyage", "Effacer les traces" }, { "Chercher une mise à jour", "Version du " + Edition.Date } };
+                { "Comparateur", "PC et clé USB côte à côte" }, { "Sauvegarde", MoteurSauvegarde.Resume() }, { "Bilan du PC", "Place, santé, démarrage" }, { "Nettoyage", "Effacer les traces" }, { "Chercher une mise à jour", "Version du " + Edition.Date },
+                { "Accueil", "Que voulez-vous faire ?" }, { "Alléger un fichier", "Trop lourd pour un mail" }, { "Photos ressemblantes", "Rafales, photos ratées" }, { "Dépannage", "Imprimante, internet, son" }, { "Code Wi-Fi", "Pour un invité" } };
             menu.Dock = DockStyle.Left; menu.Width = Ui.P(232); menu.BackColor = Ui.Lagon; menu.AutoScroll = true; centre.Dock = DockStyle.Fill; centre.BackColor = Ui.Fond;
             for (int i = 0; i < fabrique.Length; i++)
             {
                 BoutonMenu b = new BoutonMenu { Titre2 = noms[i, 0], Resume = noms[i, 1] };
-                int n = i; b.Click += delegate { Aller(n); }; boutons.Add(b); menu.Controls.Add(b);
+                int n = i; b.Click += delegate { Aller(n); }; boutons.Add(b); menu.Controls.Add(b); bulles.SetToolTip(b, noms[i, 1]);
             }
             PlacerMenu(); menu.Resize += delegate { PlacerMenu(); };
             Controls.Add(centre); Controls.Add(menu);
@@ -5174,15 +6493,17 @@ document.currentScript.remove()})()</script>";
                 if (d != null && d.Utilise && d.Serveur.PdfOuvert && a.CloseReason == CloseReason.UserClosing && !Ui.Demander(this, "Un PDF a été ouvert dans l'éditeur. Enregistrez-le avant de fermer" + (ProfilEditeur.Garder ? "." : " : il ne sera pas gardé ici.") + "\n\nFermer « Mes outils PC » ?")) a.Cancel = true;
             };
             FormClosed += delegate(object s, FormClosedEventArgs a) { Hide(); PageEditeur d = pages.Values.OfType<PageEditeur>().FirstOrDefault(); if (d != null) d.Fermer(a.CloseReason != CloseReason.UserClosing); Traces.Fermeture(); };
-            Traces.Ouverture(); Aller(0);
+            Traces.Ouverture(); Aller(Numeros.Accueil);
+            // Les fichiers envoyés par le clic droit arrivent ici, que le programme soit déjà ouvert ou non.
+            facteur.Interval = 500; facteur.Tick += delegate { if (Ui.SansQuestion || !Visible || OwnedForms.Length > 0) return; string[] f = ClicDroit.Prendre(); if (f == null) return; if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; TopMost = true; TopMost = false; Activate(); facteur.Stop(); try { Envoi.Proposer(this, f); } finally { facteur.Start(); } }; facteur.Start();
         }
 
-        // Les lignes du menu se resserrent si l'écran est petit.
+        // Deux lignes par outil quand il y a la place, une seule sinon.
         void PlacerMenu()
         {
-            int ecart = Ui.P(8), pas = Math.Max(Ui.P(38), Math.Min(Ui.P(45), (menu.Height - 5 * ecart) / boutons.Count)), haut = ecart; if (menu.Height < Ui.P(200)) pas = Ui.P(45);
-            bool defile = boutons.Count * pas + 5 * ecart > menu.Height && menu.Height >= Ui.P(200); int large = menu.Width - (defile ? SystemInformation.VerticalScrollBarWidth : 0), y = haut + menu.AutoScrollPosition.Y;
-            for (int i = 0; i < boutons.Count; i++) { if (i == 4 || i == 9 || i == 13) y += ecart; boutons[i].SetBounds(0, y, large, pas - Ui.P(1)); y += pas; }
+            int ecart = Ui.P(8), libre = menu.Height - ecart * (ordre.Length + 1), pas = libre / boutons.Count; if (menu.Height < Ui.P(200)) return; bool court = pas < Ui.P(42);
+            pas = court ? Math.Max(Ui.P(28), Math.Min(Ui.P(36), pas)) : Math.Min(Ui.P(45), pas); bool defile = pas * boutons.Count > libre; int large = menu.Width - (defile ? SystemInformation.VerticalScrollBarWidth : 0), y = ecart + menu.AutoScrollPosition.Y;
+            foreach (int[] g in ordre) { foreach (int n in g) { boutons[n].Court = court; boutons[n].SetBounds(0, y, large, pas - Ui.P(1)); boutons[n].Invalidate(); y += pas; } y += ecart; }
         }
 
         // Après un nettoyage : les autres pages repartent de zéro.
@@ -5208,14 +6529,14 @@ document.currentScript.remove()})()</script>";
         public static string Relancer;
         public static void Lancer()
         {
-            Natif.NettetePourEcran(); Natif.CheminsLongs();
+            Natif.NettetePourEcran(); Natif.CheminsLongs(); Mutex present = new Mutex(false, "Local\\MesOutilsPC"); ClicDroit.Actualiser();
             Application.EnableVisualStyles();
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e)
             {
                 MessageBox.Show("Un problème est survenu : " + e.Exception.Message + "\n\nVos fichiers ne sont pas supprimés. Fermez le programme et relancez-le.", Ui.Nom, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             };
-            Application.Run(new Fenetre());
+            Application.Run(new Fenetre()); present.Close();
             // Après une mise à jour : le programme fermé, on ouvre la nouvelle version.
             if (Relancer != null) try { Process.Start(new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe", "/c \"\"" + Relancer + "\"\"") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(Relancer) }); }
             catch (Exception) { MessageBox.Show("La mise à jour est installée. Double-cliquez sur « Mes outils PC » pour le rouvrir.", Ui.Nom, MessageBoxButtons.OK, MessageBoxIcon.Information); }
@@ -5225,7 +6546,17 @@ document.currentScript.remove()})()</script>";
 '@
 $noms = 'System','System.Core','System.Xml','System.Drawing','System.Windows.Forms','System.IO.Compression','System.Management'
 $refs = @(foreach ($n in $noms) { [Reflection.Assembly]::LoadWithPartialName($n).Location })
-Add-Type -TypeDefinition $source -ReferencedAssemblies $refs -IgnoreWarnings
+# Fabrique une seule fois par version : les ouvertures suivantes relisent le resultat.
+try {
+$dossier = Join-Path $env:LOCALAPPDATA 'MesOutilsPC\programme'
+[void][IO.Directory]::CreateDirectory($dossier)
+$fiche = New-Object IO.FileInfo $env:MES_OUTILS_PC
+$garde = Join-Path $dossier ($fiche.Length.ToString() + '-' + $fiche.LastWriteTimeUtc.Ticks + '.dll')
+foreach ($vieux in [IO.Directory]::GetFiles($dossier)) { try { [IO.File]::Delete($vieux) } catch { } }
+Add-Type -TypeDefinition $source -ReferencedAssemblies $refs -IgnoreWarnings -OutputAssembly $garde
+[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($garde))
+} catch { }
+if (-not ('MesOutilsPC.Programme' -as [type])) { Add-Type -TypeDefinition $source -ReferencedAssemblies $refs -IgnoreWarnings }
 [MesOutilsPC.Programme]::Lancer()
 } catch {
 $pb = "Le programme n'a pas pu s'ouvrir. Aucun fichier n'a été touché.`n`nMessage à transmettre : " + $_.Exception.Message

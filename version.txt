@@ -1,7 +1,13 @@
-numero=2
+numero=3
 date=31/12/2026
-taille=3221620
-empreinte=3803df2832bf760f2a0191245fce4becdc0e57633d630769ecf159fdc1d9376f
+taille=3360755
+empreinte=eaea59031bbcdcb14e943dd1903c3f0af4b4f0e36522a7a1cb395301944e4430
 
-L'éditeur PDF s'ouvre dans la fenêtre du programme.
-Un bouton cherche et installe les mises à jour.
+Une page d'accueil : « Que voulez-vous faire ? »
+Alléger un PDF, des photos ou un document pour un mail.
+Dépannage : imprimante, internet, son, barre des tâches, logiciel bloqué.
+Photos presque identiques et photos ratées.
+Code Wi-Fi avec un QR code pour les invités.
+Recherche dans les PDF scannés.
+Envoi de fichiers par un clic droit, à activer sur la page d'accueil.
+Ouverture plus rapide à partir de la deuxième fois.
